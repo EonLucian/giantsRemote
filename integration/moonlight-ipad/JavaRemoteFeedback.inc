@@ -22,9 +22,13 @@ void jrAccountVideo(uint32_t bytes, uint32_t repaired, uint32_t failed) {
 // Return 0 to run the original peer-compatible controller. A nonzero
 // value carries the target ratio, plus bit 10 for transfer backpressure.
 int LiJavaRemoteResponsiveRate(int automatic, int initial) {
-    if (!jrSupportsFeedback() || initial < (automatic ? 100 : 200) || initial > 1000) return 0;
+    if (!jrSupportsFeedback()) return 0;
     const unsigned mode = automatic ? 0x8000u : 0;
     const unsigned prior = atomic_load(&jrPreference);
+    // An established automatic stream can be capped below the initial
+    // 10% floor. Never send this cap back as a new startup preference.
+    const int minimum = automatic ? ((prior & 0x8000u) ? 10 : 100) : 200;
+    if (initial < minimum || initial > 1000) return 0;
     unsigned wanted = mode | (unsigned)initial;
     if (automatic && (prior & 0x8000u)) wanted = prior; // host owns subsequent changes
     atomic_store(&jrPreference, wanted);
@@ -38,7 +42,7 @@ static void jrPut32(uint8_t* p, uint32_t v) {
 static void jrReadFeedback(const uint8_t* p) {
     const uint32_t seq = ((uint32_t)p[0]<<24) | ((uint32_t)p[1]<<16) | ((uint32_t)p[2]<<8) | p[3];
     const unsigned ratio = (p[4]<<8) | p[5];
-    if (seq == jrLastReply || seq-jrLastReply >= 0x80000000u || ratio<100 || ratio>1000 ||
+    if (seq == jrLastReply || seq-jrLastReply >= 0x80000000u || ratio<(p[7] ? 10u : 100u) || ratio>1000 ||
         p[6]>1 || p[7]>1) return;
     jrLastReply=seq;
     atomic_store(&jrFeedback, ratio | (p[6] ? 1024u:0) | (p[7] ? 0x8000u:0));

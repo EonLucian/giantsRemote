@@ -41,6 +41,12 @@ int main(void) {
     assert(LiJavaRemoteResponsiveRate(1,1000)==(500|1024));
     reply[3]=3; reply[4]=10; jrReadFeedback(reply);
     assert(LiJavaRemoteResponsiveRate(1,1000)==(500|1024));
+    reply[3]=4; reply[4]=0; reply[5]=45; jrReadFeedback(reply);
+    assert(LiJavaRemoteResponsiveRate(1,500)==(45|1024));
+    assert(LiJavaRemoteResponsiveRate(1,45)==(45|1024));
+    assert(jrBuildFeedback(b) && b[2]==3 && b[3]==232);
+    reply[3]=5; reply[5]=9; jrReadFeedback(reply);
+    assert(LiJavaRemoteResponsiveRate(1,45)==(45|1024));
     assert((LiJavaRemoteResponsiveRate(0,200)&1023)==200);
     assert(jrBuildFeedback(b) && !b[1] && b[3]==200);
     now+=900; assert(!jrBuildFeedback(b));
