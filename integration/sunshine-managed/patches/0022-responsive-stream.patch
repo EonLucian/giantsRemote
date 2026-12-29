@@ -1,0 +1,332 @@
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -961,7 +961,7 @@
+     if (config::sunshine.jrc_managed_mode) features |= stream::JRC_DISPLAY_RECONNECT_FEATURE;
+     // Preserve the 20% floor on legacy paths. New clients can request a
+     // smaller ratio only after negotiating the extended adaptive range.
+-    if (config::sunshine.jrc_managed_mode) features |= 0x08000000u | 0x02000000u | jrc::session_access::feature;
++    if (config::sunshine.jrc_managed_mode) features |= 0x01000000u | 0x08000000u | 0x02000000u | jrc::session_access::feature;
+     ss << "a=x-ss-general.featureFlags:" << features << std::endl;
+ 
+     // Always request new control stream encryption if the client supports it
+diff --git a/src/jrc_adaptive_rate.hpp b/src/jrc_adaptive_rate.hpp
+--- a/src/jrc_adaptive_rate.hpp
++++ b/src/jrc_adaptive_rate.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "jrc_live_format.hpp"
++#include "jrc_link_control.hpp"
+ #include <atomic>
+ #include <algorithm>
+ #include <chrono>
+@@ -36,6 +37,18 @@
+   // permitted solely with an authenticated, successful format change.
+   struct adaptive_rate {
+     live_format format;
++    link_controller link;
++    std::atomic<bool> responsive {false};
++    // Encoder thread owns the ceiling and retry deadline. Publish the
++    // effective rate only after the new configuration has been accepted.
++    std::atomic<unsigned> effective {1000};
++    std::chrono::steady_clock::time_point retry_after {};
++    int initial {};
++    void publish(int bitrate) {
++      const auto budget = revised_ceiling ? revised_ceiling : initial;
++      if (budget > 0) effective.store(unsigned(std::clamp<int64_t>(
++        (int64_t(bitrate) * 1000 + budget / 2) / budget, 100, 1000)), std::memory_order_release);
++    }
+     std::atomic<int> requested {0};
+     std::atomic<int> applied {0};
+     std::atomic<unsigned> ratio {1000};
+@@ -56,7 +69,7 @@
+     std::chrono::steady_clock::time_point next_control {}; // control thread only
+ 
+     bool request(unsigned permille, int ceiling, std::chrono::steady_clock::time_point now) {
+-      if (ceiling < 1 || ceiling > 1000000 || permille < 100 || permille > 1000 || now < next_control) return false;
++      if (link.last >= 0 || ceiling < 1 || ceiling > 1000000 || permille < 100 || permille > 1000 || now < next_control) return false;
+       ratio.store(permille, std::memory_order_relaxed);
+       requested.store(scaled(ceiling,permille), std::memory_order_release);
+       next_control = now + std::chrono::seconds(3);
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -1368,6 +1368,59 @@
+         return;
+       }
+ 
++      if (type == 0x4a75) {
++        jrc::link_report report;
++        if (!config::sunshine.jrc_managed_mode || session->client_cert.empty() ||
++            session->config.controlProtocolType != 13 || !session->control.peer ||
++            !(session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2) ||
++            session::state(*session) != session::state_e::RUNNING ||
++            !jrc::link_report::parse(next_payload, report)) return;
++        auto &control = session->adaptive;
++        auto &link = control.link;
++        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
++          std::chrono::steady_clock::now().time_since_epoch()).count();
++        const bool first = link.last < 0;
++        const unsigned prior = link.target;
++        const bool switched = first || link.automatic != report.automatic;
++        const int old_fec = link.fec.load(std::memory_order_relaxed);
++        const bool prior_pressure = link.pressure.load(std::memory_order_relaxed);
++        if ((!first && now - link.last < 35) ||
++            !link.observe(report, now, config::stream.fec_percentage,
++                          session->config.packetsize + MAX_RTP_HEADER_SIZE)) return;
++        const bool busy = link.pressure.load(std::memory_order_relaxed);
++        const int fec = link.fec.load(std::memory_order_relaxed);
++        const int ceiling = session->config.monitor.bitrate;
++        if (switched || prior != link.target) {
++          control.responsive.store(true, std::memory_order_relaxed);
++          control.ratio.store(link.target, std::memory_order_relaxed);
++          control.requested.store(jrc::adaptive_rate::scaled(ceiling, link.target), std::memory_order_release);
++        }
++        if (switched || prior != link.target || old_fec != fec) {
++          BOOST_LOG(info) << "Responsive video " << (report.automatic ? "auto" : "manual")
++                          << " seq=" << report.sequence << " target=" << link.target
++                          << " fec=" << fec << " rtt=" << report.rtt;
++        }
++        const unsigned actual = control.effective.load(std::memory_order_acquire);
++        if (!switched && busy == prior_pressure && now < link.reply_after && actual == link.replied) return;
++        link.reply_after = now + 1500;
++        link.replied = actual;
++        struct {
++          control_header_v2 header;
++          uint8_t body[8];
++        } reply {};
++        reply.header.type = 0x4a76;
++        reply.header.payloadLength = sizeof(reply.body);
++        for (int i = 0; i < 4; ++i) reply.body[i] = uint8_t(report.sequence >> (24 - 8*i));
++        reply.body[4] = uint8_t(actual >> 8);
++        reply.body[5] = uint8_t(actual);
++        reply.body[6] = busy;
++        reply.body[7] = report.automatic;
++        std::array<uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(reply)) + crypto::cipher::tag_size> encrypted;
++        auto response = encode_control(session, util::view(reply), encrypted);
++        session->broadcast_ref->control_server.send(response, session->control.peer);
++        return;
++      }
++
+       if (type == 0x4a73) {
+         if (config::sunshine.jrc_managed_mode && !session->client_cert.empty() &&
+             session->config.controlProtocolType == 13 && next_payload.size() == 2 &&
+@@ -1778,6 +1831,8 @@
+       }
+ 
+       auto fecPercentage = config::stream.fec_percentage;
++      const auto dynamic_fec = session->adaptive.link.fec.load(std::memory_order_relaxed);
++      if (dynamic_fec >= 0) fecPercentage = std::min(fecPercentage, dynamic_fec);
+ 
+       // Insert space for packet headers
+       auto blocksize = session->config.packetsize + MAX_RTP_HEADER_SIZE;
+@@ -1854,6 +1909,12 @@
+           ratecontrol_packets_in_1ms = jrc::packets_per_ms(ratecontrol_packets_in_1ms, blocksize, packets,
+             control.applied.load(std::memory_order_relaxed), control.format.fps(),
+             control.ratio.load(std::memory_order_relaxed), fecPercentage);
++          if (control.link.enabled.load(std::memory_order_relaxed)) {
++            const int span = control.link.pressure.load(std::memory_order_relaxed) ? 700 : 400;
++            const auto groups = std::clamp(span / std::max(1, int(control.format.fps())), 1, 16);
++            ratecontrol_packets_in_1ms = std::min(ratecontrol_packets_in_1ms,
++              std::max<size_t>(1, (packets + groups - 1) / groups));
++          }
+           // A single oversized send_batch would defeat the per-ms limit.
+           send_batch_size = std::min(send_batch_size, ratecontrol_packets_in_1ms);
+         }
+@@ -1892,6 +1953,7 @@
+           // If video encryption is enabled, we allocate space for the encryption header before each shard
+           auto shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+           frame_fec_latency_logger.second_point_now_and_log();
++          session->adaptive.link.sent.fetch_add(uint32_t(shards.data_shards * blocksize), std::memory_order_relaxed);
+ 
+           auto peer_address = session->video.peer.address();
+           auto batch_info = platf::batched_send_info_t {
+@@ -2551,6 +2613,7 @@
+       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
+ 
+       session->config = config;
++      session->adaptive.initial = config.monitor.bitrate;
+       session->adaptive.audio_kbps = (config.audio.flags[audio::config_t::HIGH_QUALITY] ? 256 : 96) * config.audio.channels;
+ 
+       session->control.connect_data = launch_session.control_connect_data;
+diff --git a/src/nvenc/nvenc_encoder.h b/src/nvenc/nvenc_encoder.h
+--- a/src/nvenc/nvenc_encoder.h
++++ b/src/nvenc/nvenc_encoder.h
+@@ -52,6 +52,7 @@
+      * @brief Destroy the encoder.
+      */
+     virtual void destroy_encoder() = 0;
++    virtual bool reconfigure_bitrate(int) { return false; }
+ 
+     /**
+      * @brief Encode the next frame using the platform-specific input surface.
+diff --git a/src/nvenc/nvenc_base.h b/src/nvenc/nvenc_base.h
+--- a/src/nvenc/nvenc_base.h
++++ b/src/nvenc/nvenc_base.h
+@@ -72,6 +72,7 @@
+      *        Derived classes classes call it in the destructor.
+      */
+     void destroy_encoder() override;
++    bool reconfigure_bitrate(int kbps) override;
+ 
+     /**
+      * @brief Encode the next frame using platform-specific input surface.
+@@ -167,6 +168,9 @@
+      * @return Capability value, or zero when the query fails.
+      */
+     int get_encoder_cap(const GUID &encode_guid, NV_ENC_CAPS cap) const;
++    NV_ENC_INITIALIZE_PARAMS saved_init {};
++    NV_ENC_CONFIG saved_config {};
++    bool dynamic_rate {};
+ 
+     /**
+      * @brief Validate the requested input format and dimensions against encoder capabilities.
+diff --git a/src/nvenc/nvenc_base.cpp b/src/nvenc/nvenc_base.cpp
+--- a/src/nvenc/nvenc_base.cpp
++++ b/src/nvenc/nvenc_base.cpp
+@@ -671,6 +671,12 @@
+       return false;
+     }
+ 
++    saved_init = init_params;
++    saved_init.encodeConfig = nullptr;
++    saved_config = enc_config;
++    dynamic_rate = nvenc->nvEncReconfigureEncoder &&
++      get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE);
++
+     auto frame_size_format = stat_trackers::two_digits_after_decimal();
+     BOOST_LOG(debug) << "NvEnc: requested encoded frame size "
+                      << frame_size_format % (client_config.bitrate / 8. / client_config.framerate) << " kB";
+@@ -681,7 +687,32 @@
+     return true;
+   }
+ 
++  bool nvenc_base::reconfigure_bitrate(int kbps) {
++    if (!encoder || !dynamic_rate || kbps < 1 || kbps > 1000000) return false;
++    // Reconfiguration is serialized with encode_frame. Never reset the
++    // encoder or force an IDR for a rate-only change.
++    NV_ENC_RECONFIGURE_PARAMS params {};
++    params.version = NV_ENC_RECONFIGURE_PARAMS_VER;
++    auto next = saved_config;
++    const auto previous = next.rcParams.averageBitRate;
++    next.rcParams.averageBitRate = uint32_t(kbps) * 1000;
++    if (next.rcParams.vbvBufferSize && previous) {
++      next.rcParams.vbvBufferSize = uint32_t(uint64_t(next.rcParams.vbvBufferSize) *
++                                             next.rcParams.averageBitRate / previous);
++    }
++    params.reInitEncodeParams = saved_init;
++    params.reInitEncodeParams.encodeConfig = &next;
++    if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &params))) {
++      BOOST_LOG(warning) << "NvEnc: rate reconfiguration rejected " << last_nvenc_error_string;
++      dynamic_rate = false;
++      return false;
++    }
++    saved_config = next;
++    return true;
++  }
++
+   void nvenc_base::destroy_encoder() {
++    dynamic_rate = false;
+     if (output_bitstream) {
+       if (nvenc_failed(nvenc->nvEncDestroyBitstreamBuffer(encoder, output_bitstream))) {
+         BOOST_LOG(error) << "NvEnc: NvEncDestroyBitstreamBuffer() failed: " << last_nvenc_error_string;
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -614,6 +614,10 @@
+      * @param frame_index Monotonic frame index assigned by the video pipeline.
+      * @return Encoded NVENC frame payload and frame metadata.
+      */
++    bool reconfigure_bitrate(int kbps) {
++      return device && device->nvenc && device->nvenc->reconfigure_bitrate(kbps);
++    }
++
+     nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index) {
+       if (!device || !device->nvenc) {
+         return {};
+@@ -2742,7 +2746,27 @@
+       target.video_ceiling(format->auto_kbps, config::stream.fec_percentage, config::video.max_bitrate) :
+       target.revised_ceiling;
+     const int requested = ceiling ? jrc::adaptive_rate::scaled(ceiling,target.ratio.load(std::memory_order_relaxed)) : original;
+-    if (!format && requested == config.bitrate) return {};
++    if (!format && requested == config.bitrate) {
++      target.publish(config.bitrate);
++      return {};
++    }
++    if (!format && requested && target.responsive.load(std::memory_order_relaxed)) {
++      if (auto nv = dynamic_cast<nvenc_encode_session_t *>(session.get()); nv && nv->reconfigure_bitrate(requested)) {
++        config.bitrate = requested;
++        target.publish(requested);
++        BOOST_LOG(info) << "Responsive NVENC in-place " << requested << " Kbps";
++        return {};
++      }
++      // Coalesce probes while a device without dynamic rate support is
++      // cooling down. Never overwrite a newer request from the network.
++      const auto now = std::chrono::steady_clock::now();
++      if (now < target.retry_after) {
++        int empty = 0;
++        target.requested.compare_exchange_strong(empty, original, std::memory_order_release);
++        return {};
++      }
++      target.retry_after = now + std::chrono::milliseconds(target.link.enabled.load() ? 1500 : 400);
++    }
+     auto finish = util::fail_guard([&]() {
+       if (format) target.format.finish(current_size(config));
+     });
+@@ -2778,6 +2802,7 @@
+     }
+     config = next;
+     target.revised_ceiling = ceiling;
++    target.publish(config.bitrate);
+     session.swap(candidate);
+     BOOST_LOG(info) << "Live encoder " << config.width << 'x' << config.height << " @ "
+                     << config.framerate << " fps, " << config.bitrate << " Kbps";
+@@ -2928,6 +2953,15 @@
+         // The unpaced path keeps its configured minimum FPS for static content.
+         img = images->pop(max_frametime);
+       }
++      // Only discard raw samples. Preserve encoded reference frames and the
++      // newest converted image for idle repeats, recovery and format changes.
++      if (img && channel_data && jrc::session_rate(*channel_data).link.enabled.load(std::memory_order_relaxed)) {
++        for (int i = 0; i < 8; ++i) {
++          auto newer = images->try_pop();
++          if (!newer) break;
++          img = std::move(newer);
++        }
++      }
+       // Keep a single sample from this capture generation so switching also
+       // works when Desktop Duplication returns timeouts on an idle desktop.
+       if (img) {
+@@ -2974,6 +3008,9 @@
+         break;
+       }
+ 
++      if (!replacement && !requested_idr_frame && frame_nr > 1 && channel_data &&
++          jrc::session_rate(*channel_data).link.enabled.load(std::memory_order_relaxed) &&
++          packets->peek()) continue;
+       if (replacement) {
+         ++frame_nr;
+         packets->raise(std::move(replacement));
+@@ -3253,7 +3290,8 @@
+             continue;
+           }
+ 
+-          if (ctx->idr_events->peek()) {
++          const bool recovery = ctx->idr_events->peek();
++          if (recovery) {
+             pos->session->request_idr_frame();
+             ctx->idr_events->pop();
+           }
+@@ -3271,6 +3309,12 @@
+           if (frame_captured && !replacement && (!sample || pos->session->convert(*sample))) {
+             BOOST_LOG(error) << "Could not convert image"sv;
+             ctx->shutdown_event->raise(true);
++            continue;
++          }
++          if (!replacement && !recovery && ctx->frame_nr > 1 && ctx->channel_data &&
++              jrc::session_rate(*ctx->channel_data).link.enabled.load(std::memory_order_relaxed) &&
++              ctx->packets->peek()) {
++            ++pos;
+             continue;
+           }
+           if (replacement) {

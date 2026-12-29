@@ -15,6 +15,7 @@ def apply(files, stock, edit):
 #if !TARGET_OS_TV
 #include "JavaRemoteStreamRate.inc"
 extern int LiJavaRemoteRateSupported(void);
+extern int LiJavaRemoteResponsiveRate(int automatic, int initial);
 extern int LiJavaRemoteMinimumRate(void);
 extern int LiSendJavaRemoteMode(int control);
 extern int LiSendJavaRemoteRate(uint16_t permille);

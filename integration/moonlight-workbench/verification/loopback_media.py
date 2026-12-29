@@ -9,7 +9,9 @@ parser.add_argument('--ms', type=int, default=45000)
 parser.add_argument('--true-color', action='store_true', help='Request full chroma and report the actual decoded format')
 parser.add_argument('--windows-net', action='store_true', help='Use the two app relays in the Windows network test')
 parser.add_argument('--tsnet', action='store_true', help='Only with the isolated Go transport fixture and a verification client')
-parser.add_argument('--stage', type=Path, default=root/'tools/sunshine-jrc-stage-live-desktop')
+parser.add_argument('--stage', type=Path, default=root/'tools/sunshine-jrc-stage-responsive')
+parser.add_argument('--responsive', action='store_true', help='Require negotiated feedback, bounded FEC and real rate changes')
+parser.add_argument('--require-nvenc', action='store_true', help='Require NVENC reconfiguration without an encoder replacement')
 parser.add_argument('--start-format', choices=('720p30','720p60','1080p30','1080p60','1440p30','1440p60'),
                     default='1440p60', help='Initial negotiated mode for live changes')
 mode = parser.add_mutually_exclusive_group()
@@ -20,6 +22,10 @@ layout = parser.add_mutually_exclusive_group()
 layout.add_argument('--dual', action='store_true', help='Capture two physical displays with temporary colour markers')
 layout.add_argument('--wide', action='store_true', help='Use a 5120x1440 encoder target for a single real source')
 args = parser.parse_args()
+if args.require_nvenc:
+    assert args.packet_loss and args.responsive
+if args.responsive:
+    assert args.clean or args.packet_loss
 client = args.executable.resolve()
 assert 30000 <= args.ms <= 600000 and client.is_file()
 assert args.live_format or args.start_format=='1440p60'
@@ -108,9 +114,18 @@ with hostlog.open('wb') as log, clientlog.open('wb') as out:
             host.stdin.close()
             host.wait(40)
         # Filter out upstream diagnostic URLs, temporary pairing material and host identities.
+        counters = []
+        if args.responsive:
+            for path in (work/'host').rglob('sunshine.log'):
+                for line in path.read_text(encoding='utf8',errors='replace').splitlines():
+                    metric = re.search(r'Responsive video (?:auto|manual) seq=\d+ target=\d+ fec=-?\d+ rtt=\d+|'
+                                       r'Responsive NVENC in-place \d+ Kbps|Live encoder \d+x\d+ @ \d+ fps, \d+ Kbps',line)
+                    if metric:
+                        counters.append(metric.group())
         safe_client = list(safe_client_lines())
         safe_host = [line.split(' at ')[0] for line in report().splitlines()
                      if line.startswith(('READY private','PAIRED confirmed','REJECTED identity'))]
+        safe_host.extend(counters)
         # Keep only diagnostic logs. All credential files belong to this unique disposable directory.
         if work.resolve().parent==Path(tempfile.gettempdir()).resolve() and work.name.startswith('JavaRemote-workbench-qa-stream-'):
             for p in work.iterdir():
@@ -122,3 +137,22 @@ with hostlog.open('wb') as log, clientlog.open('wb') as out:
                     stream.seek(0)
                     stream.truncate()
                     stream.write(("\n".join(lines)+"\n").encode("utf-8"))
+if args.responsive:
+    reports = [list(map(int,re.findall(r'-?\d+',line))) for line in counters if line.startswith('Responsive video auto')]
+    reconfigs = sum(s.startswith('Responsive NVENC') for s in counters)
+    replacements = sum(s.startswith('Live encoder') for s in counters)
+    assert reports, 'No encrypted feedback was received'
+    fec = {row[2] for row in reports if row[2]>=0}
+    print('Responsive auto feedback last change sequence',reports[-1][0], 'FEC settings', sorted(fec),
+          'in-place',reconfigs,'replacements',replacements,flush=True)
+    assert len(fec)>=2 and min(fec)>=0 and max(fec)<=20
+    if args.packet_loss:
+        minimum = min(row[1] for row in reports)
+        assert 500<=minimum<=800 and reports[-1][1]>=900, 'Unexpected repeated cuts or failed recovery'
+        first = next(row[0] for row in reports if row[1]<1000)
+        # The ten video blackouts start at 8 s. Distinguish the fast signal
+        # from waiting for a later three-second status report.
+        print('First drop at feedback sequence',first,flush=True)
+        assert first<=92
+    if args.require_nvenc:
+        assert reconfigs>=2 and replacements==0

@@ -310,8 +310,15 @@
             JRObserveLink(&_jrcRate, now, _jrcVideoPackets, _jrcFecRecovered, _jrcFecFailed, rtt, jitter);
     }
     if (_jrcRateSupported && !_jrcInactive) {
-        JRSampleRate(&_jrcRate, now, LiJavaRemoteLossReport(), rtt, jitter);
-        if (!_jrcBitrate.tracking && JRRateDue(&_jrcRate, now)) {
+        int live = _jrcBitrate.tracking ? 0 : LiJavaRemoteResponsiveRate(_jrcRate.automatic, _jrcRate.target);
+        if (live) {
+            _jrcRate.lastSent = _jrcRate.target = live & 1023;
+            _jrcRateFailed = NO;
+            if (live & 1024) _jrcRate.link.warnUntil = now + 1.5;
+        } else if (!_jrcBitrate.tracking) {
+            JRSampleRate(&_jrcRate, now, LiJavaRemoteLossReport(), rtt, jitter);
+        }
+        if (!live && !_jrcBitrate.tracking && JRRateDue(&_jrcRate, now)) {
             _jrcRate.triedAt = now;
             _jrcRateFailed = LiSendJavaRemoteRate((uint16_t)_jrcRate.target) != 0;
             if (!_jrcRateFailed) {

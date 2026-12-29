@@ -166,6 +166,10 @@ public:
     }
     bool congested(quint64 now) const { return JRLinkUnderPressure(&state,double(now)/1000.0); }
     int ratio() const { return state.target; }
+    void hostTarget(int feedback, quint64 now) {
+        state.target = feedback & 1023;
+        if (feedback & 1024) state.link.warnUntil = now / 1000.0 + 1.5;
+    }
 private:
     JRStreamRate state;
 };
@@ -188,7 +192,8 @@ public:
     // Keep only the newest choice during the host's 3 s cooldown. Allow a little
     // timing slack and periodically refresh, since the encoder has no control ACK.
     int update(quint64 now, int request, quint32 report, int rtt, int jitter,
-               quint32 packets=0, quint32 recovered=0, quint32 failed=0) {
+               quint32 packets=0, quint32 recovered=0, quint32 failed=0,
+               int (*feedback)(int,int)=nullptr) {
         if (request == Automatic && !adapting) {
             adaptive = AdaptiveRate(report,1000,rateFloor); // don't act on loss from manual mode
             adapting = true;
@@ -198,8 +203,14 @@ public:
         }
         // Monitor pressure even with a fixed target: background transfers
         // should yield to the video without changing the user's manual rate.
+        int remote = feedback ? feedback(adapting,ratio()) : 0;
         adaptive.observeLink(now,packets,recovered,failed,rtt,jitter);
         adaptive.sample(now,report,rtt,jitter);
+        if (remote) {
+            adaptive.hostTarget(remote,now);
+            markSent(now);
+            return 0;
+        }
         if (sent && now - sentAt < 3250) return 0;
         return ratio() != lastSent || (sent && now - sentAt >= 15000) ? ratio() : 0;
     }

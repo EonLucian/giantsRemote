@@ -37,6 +37,7 @@ def settings(edit):
 
 
 def control(files, git, source, edit):
+    import responsive_overlay
     repo = 'moonlight-common/moonlight-common-c'
     # The Objective-C bridge takes a weak snapshot of the right listener and
     # dispatches asynchronously. Common's detached shim could look it up after
@@ -164,6 +165,8 @@ int LiSendJavaRemotePrivacyRequest(int enabled) {
 }
 
 ''' + anchor)
+    paths = [f'{repo}/src/{name}.c' for name in ('ControlStream', 'RtpVideoQueue', 'InputStream')]
+    files.update(zip(paths, responsive_overlay.apply(*(files[p] for p in paths))))
 
 
 def apply(files, edit):

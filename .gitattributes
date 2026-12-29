@@ -1,3 +1,4 @@
 *.sh text eol=lf
 /integration/sunshine-managed/desktop-services/jrc_clipboard.hpp text eol=lf
+/integration/sunshine-managed/desktop-services/jrc_link_control.hpp text eol=lf
 /integration/sunshine-managed/patches/*.patch -text whitespace=-blank-at-eol

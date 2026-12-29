@@ -84,7 +84,10 @@ def main() -> int:
     profiles.add_argument('--session-access', action='store_true')
     profiles.add_argument('--viewport', action='store_true')
     profiles.add_argument('--live-desktop', action='store_true')
+    profiles.add_argument('--responsive', action='store_true')
     args = parser.parse_args()
+    if args.responsive:
+        args.live_desktop = True
     if args.live_desktop:
         args.viewport = True
     if args.viewport:
@@ -122,6 +125,8 @@ def main() -> int:
         stage = STAGE.with_name('sunshine-jrc-stage-viewport')
     if args.live_desktop:
         stage = STAGE.with_name('sunshine-jrc-stage-live-desktop')
+    if args.responsive:
+        stage = STAGE.with_name('sunshine-jrc-stage-responsive')
     paced_display = args.paced_fixed_display or args.display_reconnect or args.desktop_services
     canvas_pick = args.canvas_point_selection or paced_display
     canvas_heartbeat = args.canvas_control_heartbeat or canvas_pick
@@ -259,6 +264,14 @@ def main() -> int:
             ('jrc-live-format-v1', 'patches/0020-live-format.patch', "7664e5372a3def81355f522ce1079e34562b70544e07db833dc2278eaf9e5beb"),
             ('jrc-clipboard-v2', 'patches/0021-clipboard.patch', "9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"),
             ('jrc-clipboard-formats-v2', 'desktop-services/jrc_clipboard.hpp', "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107"),
+        ):
+            assert sha256(Path(__file__).resolve().parents[1] / source) == digest
+            manifest['runtimePatches'].append({'id': name, 'sha256': digest})
+    if args.responsive:
+        assert b'Responsive video ' in image and b'Responsive NVENC in-place ' in image
+        for name, source, digest in (
+            ('jrc-responsive-stream-v1', 'patches/0022-responsive-stream.patch', "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),
+            ('jrc-link-control-v1', 'desktop-services/jrc_link_control.hpp', "6b06f601ff0739d87173ae147e417129ed61083b69ff61a79b4cbb82100d9f88"),
         ):
             assert sha256(Path(__file__).resolve().parents[1] / source) == digest
             manifest['runtimePatches'].append({'id': name, 'sha256': digest})

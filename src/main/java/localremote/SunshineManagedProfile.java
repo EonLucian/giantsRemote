@@ -83,9 +83,7 @@ final class SunshineManagedProfile {
     private static final List<Map<String, String>> PACED_RUNTIME_PATCHES = Stream.concat(
             CANVAS_PICK_RUNTIME_PATCHES.stream(), Stream.of(Map.of(
                     "id", "jrc-paced-fixed-physical-display-v1", "sha256", "1d9e58974d7b49f49d0c92141f5e819a9e71a4358ea12331319bc68efd7aec11"))).toList();
-    // Independently reviewed builds. Each digest covers sorted relative paths and hashes of all runtime files.
-    private static final List<ReviewedRuntime> REVIEWED_RUNTIMES = List.of(
-            new ReviewedRuntime("e22af7aff3cf5c7b01fa71ed24ed4ed86ee920e2b098b09cab786dff6fe4a9c2", EFFECTIVE_GUARD_SHA256,
+    private static final List<Map<String, String>> DESKTOP_RUNTIME_PATCHES =
                     Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
                             Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
                             Map.of("id", "jrc-paired-desktop-services-v1", "sha256", "9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4"),
@@ -94,7 +92,15 @@ final class SunshineManagedProfile {
                             Map.of("id", "jrc-single-display-stream-v1", "sha256", "8f267ac201fde9f21d401032eec4367491c01b9abea031df2fd0b05eeefb44bb"),
                             Map.of("id", "jrc-live-format-v1", "sha256", "7664e5372a3def81355f522ce1079e34562b70544e07db833dc2278eaf9e5beb"),
                             Map.of("id", "jrc-clipboard-v2", "sha256", "9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"),
-                            Map.of("id", "jrc-clipboard-formats-v2", "sha256", "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107"))).toList()),
+                            Map.of("id", "jrc-clipboard-formats-v2", "sha256", "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107"))).toList();
+    // Each digest covers sorted relative paths and hashes of all runtime files.
+    private static final List<ReviewedRuntime> REVIEWED_RUNTIMES = List.of(
+            new ReviewedRuntime("b36e9df6d8ec432e03eb10721437c19b761d5495fc5eb29c6a6d2af00cb38ff7", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(DESKTOP_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", "jrc-responsive-stream-v1", "sha256", "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),
+                            Map.of("id", "jrc-link-control-v1", "sha256", "6b06f601ff0739d87173ae147e417129ed61083b69ff61a79b4cbb82100d9f88"))).toList()),
+            new ReviewedRuntime("e22af7aff3cf5c7b01fa71ed24ed4ed86ee920e2b098b09cab786dff6fe4a9c2", EFFECTIVE_GUARD_SHA256,
+                    DESKTOP_RUNTIME_PATCHES),
             new ReviewedRuntime("c23e0f8a5582edeea7aa8c63825aac83193846b84204185fb14792f163a6394e", EFFECTIVE_GUARD_SHA256,
                     Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
                             Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),

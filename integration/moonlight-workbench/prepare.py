@@ -4,6 +4,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 
 INTEGRATION = Path(__file__).resolve().parent
@@ -179,6 +180,12 @@ int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y) {
                             terminationErrorCode = ML_ERROR_UNEXPECTED_EARLY_TERMINATION;
                         }
                         break;""")
+
+    sys.path.insert(0, str(INTEGRATION.parent / "moonlight-ipad"))
+    import responsive_overlay
+    parts = [common / "src" / (name + ".c") for name in ("ControlStream", "RtpVideoQueue", "InputStream")]
+    pending[parts[2]] = subprocess.check_output(["git", "-C", common, "show", f"{COMMON_PIN}:src/InputStream.c"]).decode("utf-8").replace("\r\n", "\n")
+    pending.update(zip(parts, responsive_overlay.apply(*(pending[p] for p in parts))))
 
     def content(name):
         path = app / name
@@ -591,6 +598,7 @@ int AppModel::getDirectLaunchAppIndex()""")
 #include "workbench/StreamPolicy.hpp"
 #include "workbench/PairedDesktopClient.hpp"
 extern "C" int LiJavaRemoteRateSupported(void);
+extern "C" int LiJavaRemoteResponsiveRate(int automatic, int initial);
 extern "C" int LiJavaRemoteMinimumRate(void);
 extern "C" int LiSendJavaRemoteMode(int control);
 extern "C" int LiSendJavaRemoteRate(uint16_t permille);
@@ -967,9 +975,15 @@ void SdlInputHandler::handleMouseMotionEvent""")
                     report = (interval << 8) | (interval == 3 ? 12 : 0);
                 }
 #endif
+                auto responsive = workbenchLiveRate ? &LiJavaRemoteResponsiveRate : nullptr;
+#ifdef JRC_WORKBENCH_VERIFICATION
+                // Synthetic three-second reports intentionally exercise the legacy protocol.
+                if (workbenchLoopback && !qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_PACKET_LOSS") &&
+                    !qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_CLEAN")) responsive = nullptr;
+#endif
                 const int next = workbenchRate.update(workbenchTelemetryAt, workbenchLiveRate ? workbenchChannel.takeRate() : 0,
                     report, measured ? int(rtt) : -1, measured ? int(jitter) : -1,
-                    statistics.packetCountVideo, statistics.packetCountFecRecovered, statistics.packetCountFecFailed);
+                    statistics.packetCountVideo, statistics.packetCountFecRecovered, statistics.packetCountFecFailed, responsive);
                 if (workbenchLiveRate && next && LiSendJavaRemoteRate(uint16_t(next)) == 0)
                     workbenchRate.markSent(workbenchTelemetryAt);
                 workbenchChannel.rateTelemetry(workbenchRate.automatic(), workbenchRate.loss(workbenchTelemetryAt),
