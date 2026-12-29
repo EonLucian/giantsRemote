@@ -153,9 +153,10 @@ def main():
         (BASE / "patches" / "0020-live-format.patch", "7664e5372a3def81355f522ce1079e34562b70544e07db833dc2278eaf9e5beb"),
         (BASE / "patches" / "0021-clipboard.patch", "9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"),
         (BASE / "patches" / "0022-responsive-stream.patch", "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),
+        (BASE / "patches" / "0023-smooth-transitions.patch", "a7c97fadf44a2ee4a271918c0e2e3ce7bfb6ba469d2714427aea7572bc874dda"),
     )
     require(digest((BASE / "desktop-services/jrc_link_control.hpp").read_bytes()) ==
-            "6b06f601ff0739d87173ae147e417129ed61083b69ff61a79b4cbb82100d9f88", "responsive link controller")
+            "50fefa05a4e70054fe2851ae119f3738b4eddfc7d98a67c5b066f3812197c3d4", "responsive link controller")
     require(digest((BASE / "desktop-services/jrc_clipboard.hpp").read_bytes()) ==
             "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107", "shared clipboard formats")
     for path, expected in subsequent:
@@ -351,7 +352,7 @@ def main():
     require(git(upstream, "status", "--porcelain", "--untracked-files=no") == original_status, "mirror preserved")
     result = dict(status="static-source-validation-passed", sourceCommit=PIN,
                   patchSha256=digest(patch_data), changedSourceFiles=patched_count,
-                  checks=["pristine pinned mirror; replay and reverse of 0001–0022; deterministic 0001 reproduction", *checks],
+                  checks=["pristine pinned mirror; replay and reverse of 0001–0023; deterministic 0001 reproduction", *checks],
                   notPerformed=["Sunshine compilation", "Sunshine executable or --version/capabilities invocation", "capture/GPU/desktop/listener/stream tests", "service, driver, installer, firewall or global-setting actions"])
     if args.report:
         report = args.report.resolve()

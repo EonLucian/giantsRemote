@@ -95,6 +95,11 @@ final class SunshineManagedProfile {
                             Map.of("id", "jrc-clipboard-formats-v2", "sha256", "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107"))).toList();
     // Each digest covers sorted relative paths and hashes of all runtime files.
     private static final List<ReviewedRuntime> REVIEWED_RUNTIMES = List.of(
+            new ReviewedRuntime("9b130e2755794bfbc47a7d01e9455aaa2a54cd77f9592beaa1ef703e49c558ae", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(DESKTOP_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", "jrc-responsive-stream-v1", "sha256", "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),
+                            Map.of("id", "jrc-link-control-v2", "sha256", "50fefa05a4e70054fe2851ae119f3738b4eddfc7d98a67c5b066f3812197c3d4"),
+                            Map.of("id", "jrc-smooth-transitions-v1", "sha256", "a7c97fadf44a2ee4a271918c0e2e3ce7bfb6ba469d2714427aea7572bc874dda"))).toList()),
             new ReviewedRuntime("b36e9df6d8ec432e03eb10721437c19b761d5495fc5eb29c6a6d2af00cb38ff7", EFFECTIVE_GUARD_SHA256,
                     Stream.concat(DESKTOP_RUNTIME_PATCHES.stream(), Stream.of(
                             Map.of("id", "jrc-responsive-stream-v1", "sha256", "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),

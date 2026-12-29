@@ -359,13 +359,40 @@ Window {
                                                    && viewer.visibility !== Window.Minimized && !center.visible
             routeSystemKeys: inputFocused && viewer.appearanceSettings.forwardSystemKeys
             Item {
+                id: remoteCursorGuard
                 objectName: "remoteCursorArea"
                 x: videoInput.contentRect.x
                 y: videoInput.contentRect.y
                 width: videoInput.contentRect.width
                 height: videoInput.contentRect.height
                 visible: videoInput.inputFocused && !viewer.appearanceSettings.showLocalCursor
-                HoverHandler { cursorShape: Qt.BlankCursor; blocking: false }
+                // The OS cursor never sends input. Keep the existing input
+                // route and reveal local feedback only while video is stale.
+                property int freshFrames: 3
+                readonly property bool fallbackEnabled: visible && viewer.appearanceSettings.stallCursor
+                onFallbackEnabledChanged: {
+                    freshFrames = 3
+                    if (fallbackEnabled) cursorWatchdog.restart()
+                    else cursorWatchdog.stop()
+                }
+                Timer {
+                    id: cursorWatchdog
+                    interval: 90
+                    onTriggered: if (remoteCursorGuard.fallbackEnabled) remoteCursorGuard.freshFrames = 0
+                }
+                Connections {
+                    target: viewer.session.frames
+                    enabled: remoteCursorGuard.fallbackEnabled
+                    function onFrameReady() {
+                        if (remoteCursorGuard.freshFrames < 3) ++remoteCursorGuard.freshFrames
+                        cursorWatchdog.restart()
+                    }
+                }
+                HoverHandler {
+                    cursorShape: remoteCursorGuard.fallbackEnabled && remoteCursorGuard.freshFrames < 3
+                                 ? Qt.ArrowCursor : Qt.BlankCursor
+                    blocking: false
+                }
             }
             onToggleControlRequested: viewer.session.setControl(!viewer.session.controlMode)
             onCloseRequested: viewer.close()

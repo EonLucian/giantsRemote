@@ -41,6 +41,7 @@ namespace jrc {
     int64_t reply_after = 0, warm_until = 0;
     int64_t burst_until = 0, congestion_until = 0;
     unsigned stress = 0, clean = 0, strikes = 0, failed_probe = 0, stable = 0;
+    unsigned deep_limit = 0;
     double base = 0, smooth = 0, previous_delay = 0;
     struct sample { uint32_t tx, rx, ms; };
     sample window[3] {};
@@ -76,7 +77,7 @@ namespace jrc {
       if (mode || !automatic || dt < 50 || dt > 650 || elapsed < 35 || elapsed > 850 ||
           fixed > 1000000 || lost > 2000 || tx_delta > 160000000 || rx_delta > 160000000) {
         base = smooth = previous_delay = in.rtt;
-        clean = stress = stable = count = strikes = failed_probe = 0;
+        clean = stress = stable = count = strikes = failed_probe = deep_limit = 0;
         burst_until = congestion_until = 0;
         if (mode) {
           warn_until = repair_until = 0;
@@ -106,19 +107,25 @@ namespace jrc {
       count = std::min(count + 1, 3u);
       uint64_t sent_bytes = 0, received_bytes = 0, span = 0;
       bool sustained = count == 3;
+      // At a small fraction of the original bitrate, a normal additive
+      // probe can exceed the entire remaining headroom. Check for a smaller
+      // deficit only when testing a previously measured deep bottleneck.
+      const bool probing = deep_limit && target > deep_limit;
+      const unsigned threshold = probing ? 96 : 80;
       for (unsigned i = 0; i < count; ++i) {
         sent_bytes += window[i].tx;
         received_bytes += window[i].rx;
         span += window[i].ms;
         sustained = sustained && window[i].tx >= 3u * packet_bytes &&
-          uint64_t(window[i].rx) * 100 < uint64_t(window[i].tx) * 80;
+          uint64_t(window[i].rx) * 100 < uint64_t(window[i].tx) * threshold;
       }
       const double delivered = double(received_bytes) / std::max(1.0,double(sent_bytes));
       const bool active = sent_bytes >= uint64_t(packet_bytes) * 8 && span >= 150;
       const bool rising = extra >= 12 && slope >= 2;
       // Periodic radio gaps lose bursts at any bitrate. Require persistent
       // under-delivery or increasing delay before cutting on consecutive gaps.
-      const bool bottleneck = active && delivered < .91 && (rising || extra >= 32 || sustained);
+      const bool bottleneck = active && ((delivered < .91 && (rising || extra >= 32 || sustained)) ||
+                                        (probing && sustained));
       const bool severe = active && delivered < .72 && (extra >= 12 || sustained);
       if (bottleneck || severe) warn_until = now + 1500;
       pressure.store(now < warn_until, std::memory_order_relaxed);
@@ -148,10 +155,17 @@ namespace jrc {
           if (repeat) return true;
         }
         // Do not cut based on a single fall in content complexity or RTT spike.
-        const double factor = bottleneck || severe ? std::clamp(delivered * .90, .10, .89) :
+        // The startup minimum is not a bandwidth estimate. Allow a deeper
+        // cut only with delivery evidence, preserving room for wire overhead.
+        const double factor = bottleneck || severe ? std::clamp(delivered * (delivered < .20 ? .80 : .90), .01, .89) :
                               loss >= 8 || lost >= 5 ? .72 : .86;
-        unsigned next = std::max(100u,unsigned(target * factor));
+        const unsigned floor = bottleneck || severe ? 10u : std::min(target,100u);
+        unsigned next = std::max(floor,unsigned(target * factor));
         if (next < target) {
+          if (bottleneck || severe) {
+            const auto estimate = unsigned(target * delivered + .5);
+            deep_limit = estimate <= 100 ? std::max(10u, estimate) : 0;
+          }
           strikes = failed_probe && target <= failed_probe * 115 / 100 && target >= failed_probe * 80 / 100 ?
             std::min(3u,strikes+1) : 0;
           failed_probe = target;
@@ -162,7 +176,15 @@ namespace jrc {
         }
       } else if (target < 1000 && now >= probe_after && clean >= 6 && now-changed >= 800) {
         const bool near_limit = failed_probe && target >= failed_probe * 80 / 100 && target <= failed_probe * 110 / 100;
-        target = std::min(1000u, target + std::max(15u, target / (near_limit ? 12 : 5)));
+        if (probing) deep_limit = 0; // The small probe survived a clean interval.
+        if (deep_limit) {
+          const unsigned step = target + std::max(1u, deep_limit / 8);
+          // The probe has to clear the delivery noise threshold. A
+          // one-unit overshoot could appear clean despite a saturated link.
+          target = step <= deep_limit ? step : deep_limit + (deep_limit + 8) / 16;
+        } else {
+          target = std::min(1000u, target + std::max(15u, target / (near_limit ? 12 : 5)));
+        }
         changed = now;
         count = clean = 0;
       }

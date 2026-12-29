@@ -85,7 +85,10 @@ def main() -> int:
     profiles.add_argument('--viewport', action='store_true')
     profiles.add_argument('--live-desktop', action='store_true')
     profiles.add_argument('--responsive', action='store_true')
+    profiles.add_argument('--smooth', action='store_true')
     args = parser.parse_args()
+    if args.smooth:
+        args.responsive = True
     if args.responsive:
         args.live_desktop = True
     if args.live_desktop:
@@ -127,6 +130,8 @@ def main() -> int:
         stage = STAGE.with_name('sunshine-jrc-stage-live-desktop')
     if args.responsive:
         stage = STAGE.with_name('sunshine-jrc-stage-responsive')
+    if args.smooth:
+        stage = STAGE.with_name('sunshine-jrc-stage-smooth')
     paced_display = args.paced_fixed_display or args.display_reconnect or args.desktop_services
     canvas_pick = args.canvas_point_selection or paced_display
     canvas_heartbeat = args.canvas_control_heartbeat or canvas_pick
@@ -271,10 +276,17 @@ def main() -> int:
         assert b'Responsive video ' in image and b'Responsive NVENC in-place ' in image
         for name, source, digest in (
             ('jrc-responsive-stream-v1', 'patches/0022-responsive-stream.patch', "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),
-            ('jrc-link-control-v1', 'desktop-services/jrc_link_control.hpp', "6b06f601ff0739d87173ae147e417129ed61083b69ff61a79b4cbb82100d9f88"),
+            (('jrc-link-control-v2', 'desktop-services/jrc_link_control.hpp', "50fefa05a4e70054fe2851ae119f3738b4eddfc7d98a67c5b066f3812197c3d4")
+             if args.smooth else
+             ('jrc-link-control-v1', 'desktop-services/jrc_link_control.hpp', "6b06f601ff0739d87173ae147e417129ed61083b69ff61a79b4cbb82100d9f88")),
         ):
             assert sha256(Path(__file__).resolve().parents[1] / source) == digest
             manifest['runtimePatches'].append({'id': name, 'sha256': digest})
+    if args.smooth:
+        source = Path(__file__).resolve().parents[1] / 'patches/0023-smooth-transitions.patch'
+        assert b'Live cadence in-place' in image and b'Live encoder preparation failed' in image
+        assert sha256(source) == 'a7c97fadf44a2ee4a271918c0e2e3ce7bfb6ba469d2714427aea7572bc874dda'
+        manifest['runtimePatches'].append({'id': 'jrc-smooth-transitions-v1', 'sha256': sha256(source)})
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     print(json.dumps({k: manifest[k] for k in ('schema', 'sourceCommit', 'managedPatchId', 'managedPatchSha256', 'sunshineExeSha256', 'fileCount', 'totalBytes')}, indent=2))
     print('imports:', ', '.join(exe_imports))

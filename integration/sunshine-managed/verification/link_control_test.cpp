@@ -17,7 +17,7 @@ struct Trace {
     }
     void push() {
         assert(controller.observe(report,ms,20,1200));
-        assert(controller.target>=100 && controller.target<=1000);
+        assert(controller.target>=10 && controller.target<=1000);
         assert(controller.fec>=-1 && controller.fec<=20);
     }
     void step(unsigned tx, unsigned delivered, unsigned rtt=40, unsigned fixed=0,
@@ -161,4 +161,36 @@ int main() {
     for(int i=0;i<3;i++) shallow.step(250000,62500,40,0,2);
     assert(shallow.controller.target<=250 && shallow.controller.fec<=7);
     std::puts("PASS repeated radio gaps without compounding cuts, shallow-buffer bottleneck without RTT growth");
+    for (const unsigned congestedRtt : {40u,140u}) {
+        Trace cliff;
+        for (int i=0;i<30;i++) cliff.step(750000,750000);
+        int first = 0, within = 0;
+        unsigned budget = 0, peak = 0;
+        int consecutive = 0, recovery = 0;
+        for (int i=100;i<=15000;i+=100) {
+            const auto tx = 750u * cliff.controller.target;
+            cliff.step(tx,std::min(tx,37500u),tx>37500 ? congestedRtt : 40);
+            if (!first && cliff.controller.target < 1000) first=i;
+            if (!within && cliff.controller.target <= 50) {
+                within=i;
+                budget=60*cliff.controller.target;
+            }
+            if (within) {
+                // An upward probe must not turn into a sustained overload.
+                peak = std::max(peak, 60 * cliff.controller.target);
+                consecutive = cliff.controller.target > 50 ? consecutive + 100 : 0;
+                assert(peak <= 3200 && consecutive <= 600);
+            }
+        }
+        assert(first && within && within<=1000);
+        for (int i=0;i<360;i++) {
+            const auto tx=750u * cliff.controller.target;
+            cliff.step(tx,tx);
+            if (!recovery && cliff.controller.target == 1000) recovery = (i+1)*100;
+        }
+        assert(cliff.controller.target == 1000 && recovery && recovery <= 18000);
+        std::printf("PASS 60 -> 3 Mbps, RTT %u ms, first cut %d ms, within %d ms at %u Kbps, "
+                    "probe peak %u Kbps, recovered in %d ms\n",
+                    congestedRtt,first,within,budget,peak,recovery);
+    }
 }

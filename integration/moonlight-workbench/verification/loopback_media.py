@@ -9,7 +9,7 @@ parser.add_argument('--ms', type=int, default=45000)
 parser.add_argument('--true-color', action='store_true', help='Request full chroma and report the actual decoded format')
 parser.add_argument('--windows-net', action='store_true', help='Use the two app relays in the Windows network test')
 parser.add_argument('--tsnet', action='store_true', help='Only with the isolated Go transport fixture and a verification client')
-parser.add_argument('--stage', type=Path, default=root/'tools/sunshine-jrc-stage-responsive')
+parser.add_argument('--stage', type=Path, default=root/'tools/sunshine-jrc-stage-smooth')
 parser.add_argument('--responsive', action='store_true', help='Require negotiated feedback, bounded FEC and real rate changes')
 parser.add_argument('--require-nvenc', action='store_true', help='Require NVENC reconfiguration without an encoder replacement')
 parser.add_argument('--start-format', choices=('720p30','720p60','1080p30','1080p60','1440p30','1440p60'),

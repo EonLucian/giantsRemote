@@ -487,6 +487,18 @@ JRPopover {
                         onClicked: center.remote.appearanceSettings.showLocalCursor = checked
                     }
                 }
+                JRSettingsRow {
+                    visible: !center.remote.appearanceSettings.showLocalCursor
+                    theme: center.theme
+                    title: "画面停顿时显示本机光标"
+                    description: "连续收到新画面后自动隐藏"
+                    JRSwitch {
+                        theme: center.theme
+                        Accessible.name: "画面停顿时显示本机光标"
+                        checked: center.remote.appearanceSettings.stallCursor
+                        onClicked: center.remote.appearanceSettings.stallCursor = checked
+                    }
+                }
             }
         }
     }

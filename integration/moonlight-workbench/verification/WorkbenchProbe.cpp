@@ -25,11 +25,84 @@
 #include "WorkbenchClipboardProbe.hpp"
 #include "RemoteSession.hpp"
 #include "StreamPolicy.hpp"
+#include "TextureSurface.hpp"
 bool verifyLiveDisplayGroups(QObject* item, const QVariantList& displays);
 #include "backend/identitymanager.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <mutex>
+#include <vector>
+
+// Only count a swap when the viewer synchronized a new video frame. QML
+// animations can otherwise look like video. This measures Qt, not scanout.
+namespace {
+struct TransitionSamples {
+    struct Sample {
+        int height, fps;
+        qint64 startUs, longestUs = 0;
+    };
+    QElapsedTimer clock;
+    std::mutex lock;
+    std::vector<Sample> samples;
+    std::atomic<quint64> latest{0}, synced{0};
+    quint64 lastFrame = 0;
+    qint64 lastSwapUs = -1;
+    QPointer<QQuickWindow> viewer;
+
+    TransitionSamples() { clock.start(); }
+    static bool shows(QQuickItem* item, FrameSource* source) {
+        auto* surface = qobject_cast<TextureSurface*>(item);
+        if (surface && surface->source() == source) return true;
+        for (auto* child : item->childItems()) if (shows(child, source)) return true;
+        return false;
+    }
+    void request(int height, int fps) {
+        std::lock_guard<std::mutex> guard(lock);
+        samples.push_back({height, fps, clock.nsecsElapsed() / 1000});
+    }
+    void swap() {
+        std::lock_guard<std::mutex> guard(lock);
+        const auto frame = synced.load();
+        if (!frame || frame == lastFrame) return;
+        const auto now = clock.nsecsElapsed() / 1000;
+        if (lastSwapUs >= 0 && !samples.empty()) {
+            auto& sample = samples.back();
+            if (now - sample.startUs < 1500000)
+                sample.longestUs = std::max(sample.longestUs, now - lastSwapUs);
+        }
+        lastFrame = frame;
+        lastSwapUs = now;
+    }
+    void report() {
+        std::lock_guard<std::mutex> guard(lock);
+        for (const auto& sample : samples)
+            qInfo() << "Loopback longest new-frame gap in 1500 ms" << sample.height << sample.fps
+                    << (sample.longestUs ? sample.longestUs : -1) << "us";
+    }
+};
+
+void trackSwaps(FrameSource* source, const std::shared_ptr<TransitionSamples>& samples) {
+    QObject::connect(source, &FrameSource::frameReady, source, [source,samples] {
+        if (!source->available()) return;
+        samples->latest.store(source->receivedFrames());
+        if (samples->viewer) return;
+        for (auto* window : QGuiApplication::allWindows()) {
+            auto* viewer = qobject_cast<QQuickWindow*>(window);
+            if (!viewer || !viewer->contentItem() || !TransitionSamples::shows(viewer->contentItem(), source)) continue;
+            samples->viewer = viewer;
+            QObject::connect(viewer, &QQuickWindow::afterSynchronizing, viewer, [samples] {
+                samples->synced.store(samples->latest.load());
+            }, Qt::DirectConnection);
+            QObject::connect(viewer, &QQuickWindow::frameSwapped, viewer, [samples] {
+                samples->swap();
+            }, Qt::DirectConnection);
+            break;
+        }
+    });
+}
+}
 
 // Fixed first peer issued by the isolated testcontrol server.
 QString verificationHostAddress() {
@@ -720,9 +793,12 @@ void startWorkbenchProbe(QObject* root)
             QTimer::singleShot(0, []{ QCoreApplication::exit(1); }); return;
         }
         const auto connections = std::make_shared<QSignalSpy>(session,&RemoteSession::connectionStarted);
+        const auto samples = std::make_shared<TransitionSamples>();
+        if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LIVE_FORMAT"))
+            trackSwaps(session->frames(), samples);
         auto* timer = new QTimer(window);
         timer->setInterval(500);
-        QObject::connect(timer,&QTimer::timeout,item,[item,timer,session,services,connections,elapsed=0,media=0,initial=0,minimum=0,clock=QElapsedTimer{},
+        QObject::connect(timer,&QTimer::timeout,item,[item,timer,session,services,connections,samples,elapsed=0,media=0,initial=0,minimum=0,clock=QElapsedTimer{},
                                            baseline=quint64(0),passed=false,stopping=false,formatStep=0,minRatio=1000,maxLoss=0,earlyRate=0,lateFrames=quint64(0),lateClock=QElapsedTimer{},
                                            formatEpoch=QString(),switchAt=0,lastFrames=quint64(0)]() mutable {
             elapsed += 500;
@@ -758,6 +834,7 @@ void startWorkbenchProbe(QObject* root)
                         if (formatStep % 2 == 0 && media-switchAt >= 3000) {
                             if (index) qInfo()<<"Loopback stable sample"<<session->frames()->referenceSize()
                                               <<"fps"<<session->frames()->receivedFps();
+                            samples->request(h,fps);
                             ok = !services->setVideoFormat(2160,60,session->activeScreen()) &&
                                  selectLiveQuality(index,true);
                             switchAt=media;
@@ -813,6 +890,7 @@ void startWorkbenchProbe(QObject* root)
                         passed=passed && session->frames()->chroma()==444;
                     qInfo()<<"Loopback final sample"<<session->frames()->referenceSize()
                            <<"fps"<<session->frames()->receivedFps();
+                    samples->report();
                     qInfo()<<"Loopback encoder targets"<<initial<<minimum<<rate<<"PASS"<<passed;
                     stopping=true; session->stop();
                 }

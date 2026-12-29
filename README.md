@@ -21,7 +21,7 @@
 </td>
 <td width="50%" align="center" valign="top">
 
-[![下载 iPadOS 15 及以上版本的未签名 IPA][ipad-badge]][ipad]
+[![下载未签名 IPA，应用内登录需要 iPadOS 17 或以上版本][ipad-badge]][ipad]
 
 **远程观看与控制**<br />安装前需自行签名
 
@@ -31,7 +31,7 @@
 </tr>
 </table>
 
-[预览版 4 发布说明][release] · [全部版本][releases] · [反馈问题][issues]
+[预览版 5 发布说明][release] · [全部版本][releases] · [反馈问题][issues]
 
 </div>
 
@@ -39,9 +39,9 @@
 
 先在要远程访问的电脑上打开 giantsRemote。两台 Windows 电脑之间可以互相控制，使用同一个 EXE 即可，无需另装 JDK。
 
-1. **让两台设备互通**　两端登录 [Tailscale](https://tailscale.com/download)，加入同一网络，确认可以互相访问。
-2. **登录 giantsRemote**　在电脑上设置账号和密码，再用同一组信息登录另一台设备。
-3. **选中电脑**　Windows 会自动同步设备。iPad 首次连接时，点「添加设备」，输入电脑的 Tailscale IPv4 地址。核对设备身份，按提示完成配对。
+1. **登录同一个网络**　两端打开 giantsRemote，选择「使用 Tailscale 登录」，在浏览器中登录同一个 Tailscale 个人账号。无需另装 Tailscale。iPad 应用内登录需要 iPadOS 17 或以上版本。
+2. **核对访问权限**　若网络需要审批，请批准两台新设备，确认它们可以互访。升级旧版后可能需要重新配对。
+3. **选中电脑**　等 Windows 工作台显示「本机可被连接」，再从另一端选择电脑并完成配对。手动添加时填写对方工作台显示的 Tailscale IPv4 地址。
 
 选「**开始观看**」就能查看进度，不会把键鼠操作发给远端。需要操作电脑时，选「**开始控制**」。
 
@@ -70,7 +70,7 @@
 <details>
 <summary><strong>设备在线，为什么工作台里找不到它？</strong></summary>
 
-确认对方已启动 giantsRemote，双方使用同一应用账号。Tailscale 显示在线只表示设备已接入网络。打开「添加设备」，填写对方的 Tailscale IPv4 地址，再查看工作台的连接状态。
+确认双方都已在 giantsRemote 内登录同一 Tailscale 个人账号。Tailscale 显示在线只表示设备已接入网络。打开「添加设备」，填写对方的 Tailscale IPv4 地址，再查看工作台的连接状态。
 
 </details>
 
@@ -164,13 +164,13 @@ python .\tests\http_smoke.py
 </details>
 
 [windows-badge]: https://img.shields.io/badge/Windows_x64-%E4%B8%8B%E8%BD%BD_EXE-0969da?style=for-the-badge&labelColor=102d5b
-[ipad-badge]: https://img.shields.io/badge/iPadOS_15%2B-%E4%B8%8B%E8%BD%BD_IPA-008b87?style=for-the-badge&labelColor=103c4b
+[ipad-badge]: https://img.shields.io/badge/iPadOS_17%2B-%E4%B8%8B%E8%BD%BD_IPA-008b87?style=for-the-badge&labelColor=103c4b
 
 [releases]: https://github.com/EonLucian/giantsRemote/releases
 [pulls]: https://github.com/EonLucian/giantsRemote/compare
-[release]: https://github.com/EonLucian/giantsRemote/releases/tag/v0.2.0-preview.4
-[windows]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-Windows-x64.exe
-[windows-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-Windows-x64.exe.sha256
-[ipad]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-iPad.ipa
-[ipad-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-iPad.ipa.sha256
+[release]: https://github.com/EonLucian/giantsRemote/releases/tag/v0.2.0-preview.5
+[windows]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-Windows-x64.exe
+[windows-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-Windows-x64.exe.sha256
+[ipad]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-iPad.ipa
+[ipad-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-iPad.ipa.sha256
 [issues]: https://github.com/EonLucian/giantsRemote/issues

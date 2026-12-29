@@ -97,6 +97,7 @@ Rectangle {
         property int networkTransparency: 34
         property bool forwardSystemKeys: true
         property bool showLocalCursor: false
+        property bool stallCursor: true
         property bool reducedMotion: false
         property bool highContrast: false
         property real textScale: 1

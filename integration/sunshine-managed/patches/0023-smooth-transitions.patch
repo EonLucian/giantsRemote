@@ -1,0 +1,369 @@
+diff --git a/src/nvenc/nvenc_encoder.h b/src/nvenc/nvenc_encoder.h
+--- a/src/nvenc/nvenc_encoder.h
++++ b/src/nvenc/nvenc_encoder.h
+@@ -52,7 +52,7 @@
+      * @brief Destroy the encoder.
+      */
+     virtual void destroy_encoder() = 0;
+-    virtual bool reconfigure_bitrate(int) { return false; }
++    virtual bool reconfigure_bitrate(int, int = 0) { return false; }
+ 
+     /**
+      * @brief Encode the next frame using the platform-specific input surface.
+diff --git a/src/nvenc/nvenc_base.h b/src/nvenc/nvenc_base.h
+--- a/src/nvenc/nvenc_base.h
++++ b/src/nvenc/nvenc_base.h
+@@ -72,7 +72,7 @@
+      *        Derived classes classes call it in the destructor.
+      */
+     void destroy_encoder() override;
+-    bool reconfigure_bitrate(int kbps) override;
++    bool reconfigure_bitrate(int kbps, int fps = 0) override;
+ 
+     /**
+      * @brief Encode the next frame using platform-specific input surface.
+diff --git a/src/nvenc/nvenc_base.cpp b/src/nvenc/nvenc_base.cpp
+--- a/src/nvenc/nvenc_base.cpp
++++ b/src/nvenc/nvenc_base.cpp
+@@ -485,7 +485,24 @@
+   }
+ 
+   bool nvenc_base::initialize_encoder_resources(NV_ENC_INITIALIZE_PARAMS &init_params) {
+-    if (nvenc_failed(nvenc->nvEncInitializeEncoder(encoder, &init_params))) {
++    // Moderate spatial AQ uses the hardware's per-block complexity map.
++    // No temporal lookahead or CPU readback. Fall back to the negotiated
++    // preset if this device cannot initialize with spatial AQ enabled.
++    auto& rc = init_params.encodeConfig->rcParams;
++    const bool desktop_aq = ::config::sunshine.jrc_managed_mode && !rc.enableAQ &&
++      (init_params.encodeGUID == NV_ENC_CODEC_H264_GUID || init_params.encodeGUID == NV_ENC_CODEC_HEVC_GUID);
++    const auto original_strength = rc.aqStrength;
++    if (desktop_aq) {
++      rc.enableAQ = 1;
++      rc.aqStrength = 5;
++    }
++    auto status = nvenc->nvEncInitializeEncoder(encoder, &init_params);
++    if (desktop_aq && status != NV_ENC_SUCCESS) {
++      rc.enableAQ = 0;
++      rc.aqStrength = original_strength;
++      status = nvenc->nvEncInitializeEncoder(encoder, &init_params);
++    }
++    if (nvenc_failed(status)) {
+       BOOST_LOG(error) << "NvEnc: NvEncInitializeEncoder() failed: " << last_nvenc_error_string;
+       return false;
+     }
+@@ -687,7 +704,7 @@
+     return true;
+   }
+ 
+-  bool nvenc_base::reconfigure_bitrate(int kbps) {
++  bool nvenc_base::reconfigure_bitrate(int kbps, int fps) {
+     if (!encoder || !dynamic_rate || kbps < 1 || kbps > 1000000) return false;
+     // Reconfiguration is serialized with encode_frame. Never reset the
+     // encoder or force an IDR for a rate-only change.
+@@ -696,17 +713,27 @@
+     auto next = saved_config;
+     const auto previous = next.rcParams.averageBitRate;
+     next.rcParams.averageBitRate = uint32_t(kbps) * 1000;
++    params.reInitEncodeParams = saved_init;
++    if (fps > 0) {
++      if (fps > 240) return false;
++      params.reInitEncodeParams.frameRateNum = fps;
++      params.reInitEncodeParams.frameRateDen = 1;
++    }
+     if (next.rcParams.vbvBufferSize && previous) {
+-      next.rcParams.vbvBufferSize = uint32_t(uint64_t(next.rcParams.vbvBufferSize) *
+-                                             next.rcParams.averageBitRate / previous);
+-    }
+-    params.reInitEncodeParams = saved_init;
++      const double ratio = double(next.rcParams.averageBitRate) / previous;
++      const double cadence = fps ? double(saved_init.frameRateNum) /
++        (double(saved_init.frameRateDen) * fps) : 1.0;
++      next.rcParams.vbvBufferSize = uint32_t(std::clamp(
++        std::round(next.rcParams.vbvBufferSize * ratio * cadence), 1.0, double(UINT32_MAX)));
++    }
+     params.reInitEncodeParams.encodeConfig = &next;
+     if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &params))) {
+       BOOST_LOG(warning) << "NvEnc: rate reconfiguration rejected " << last_nvenc_error_string;
+-      dynamic_rate = false;
+-      return false;
+-    }
++      if (!fps) dynamic_rate = false;
++      return false;
++    }
++    saved_init.frameRateNum = params.reInitEncodeParams.frameRateNum;
++    saved_init.frameRateDen = params.reInitEncodeParams.frameRateDen;
+     saved_config = next;
+     return true;
+   }
+diff --git a/src/jrc_live_format.hpp b/src/jrc_live_format.hpp
+--- a/src/jrc_live_format.hpp
++++ b/src/jrc_live_format.hpp
+@@ -32,6 +32,45 @@
+     int budget_kbps {};
+   };
+ 
++  // Limit input to the encoder only on sustained congestion. A lower
++  // starting budget or an isolated radio gap alone must not reduce FPS.
++  // This is per-stream and does not change capture for another viewer.
++  class cadence_limit {
++    int stage = 0, pending = 0, credit = 0, previous_fps = 0;
++    int64_t since = 0, pressure_until = 0;
++  public:
++    int fps(int nominal) const {
++      return !stage ? nominal : stage == 1 ? (nominal * 3 + 2) / 4 : nominal / 2;
++    }
++    bool skip(int nominal, unsigned ratio, bool automatic, bool pressure, int64_t now, bool required) {
++      if (!automatic || nominal < 60 || previous_fps != nominal) {
++        stage = pending = credit = 0;
++        pressure_until = 0;
++        previous_fps = nominal;
++        if (!automatic || nominal < 60) return false;
++      }
++      if (pressure) pressure_until = now + 2400;
++      const int wanted = now >= pressure_until ? 0 : ratio <= 320 ? 2 : ratio <= 550 ? 1 : 0;
++      const int next = stage + (wanted > stage) - (wanted < stage);
++      if (pending != next) {
++        pending = next;
++        since = now;
++      }
++      if (pending != stage && now - since >= (pending > stage ? 700 : 1200)) {
++        stage = pending;
++        credit = 0;
++      }
++      if (!stage || required) {
++        credit = 0;
++        return false;
++      }
++      credit += fps(nominal);
++      if (credit < nominal) return true;
++      credit -= nominal;
++      return false;
++    }
++  };
++
+   class live_format {
+     using clock = std::chrono::steady_clock;
+     inline static std::atomic<std::uint64_t> sequence {
+@@ -47,6 +86,12 @@
+     // Called only by the encoder. Never use the owner's requested values as feedback.
+     void started(video_size actual) {
+       std::lock_guard lock {guard};
++      // A capture generation retired during warm-up. Do not strand its
++      // serial in the pending state, or cancel a still-queued newer request.
++      if (state.pending && !queued.load(std::memory_order_acquire)) {
++        state.pending = false;
++        state.rejected = true;
++      }
+       state.actual = actual;
+       output_fps.store(actual.fps, std::memory_order_relaxed);
+     }
+diff --git a/src/jrc_adaptive_rate.hpp b/src/jrc_adaptive_rate.hpp
+--- a/src/jrc_adaptive_rate.hpp
++++ b/src/jrc_adaptive_rate.hpp
+@@ -47,7 +47,7 @@
+     void publish(int bitrate) {
+       const auto budget = revised_ceiling ? revised_ceiling : initial;
+       if (budget > 0) effective.store(unsigned(std::clamp<int64_t>(
+-        (int64_t(bitrate) * 1000 + budget / 2) / budget, 100, 1000)), std::memory_order_release);
++        (int64_t(bitrate) * 1000 + budget / 2) / budget, 10, 1000)), std::memory_order_release);
+     }
+     std::atomic<int> requested {0};
+     std::atomic<int> applied {0};
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -8,6 +8,7 @@
+ #include <atomic>
+ #include <bitset>
+ #include <deque>
++#include <future>
+ #include <list>
+ #include <thread>
+ #include <utility>
+@@ -614,8 +615,8 @@
+      * @param frame_index Monotonic frame index assigned by the video pipeline.
+      * @return Encoded NVENC frame payload and frame metadata.
+      */
+-    bool reconfigure_bitrate(int kbps) {
+-      return device && device->nvenc && device->nvenc->reconfigure_bitrate(kbps);
++    bool reconfigure_bitrate(int kbps, int fps = 0) {
++      return device && device->nvenc && device->nvenc->reconfigure_bitrate(kbps, fps);
+     }
+ 
+     nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index) {
+@@ -727,7 +728,28 @@
+   /**
+    * @brief Synchronization state for one encode session.
+    */
++  // The future is owned by one capture generation. Its destructor joins
++  // before the display and encoder references leave their parent scope.
++  // It never owns an image, a network session, or a control callback.
++  struct live_transition {
++    std::future<std::unique_ptr<encode_session_t>> warming;
++    jrc::format_change format {};
++    config_t prepared {};
++    int ceiling {};
++    jrc::cadence_limit cadence;
++    bool skip(stream::session_t *channel, int nominal, bool required) {
++      if (!channel) return false;
++      auto &control = jrc::session_rate(*channel);
++      return cadence.skip(nominal, control.ratio.load(std::memory_order_relaxed),
++        control.link.enabled.load(std::memory_order_relaxed),
++        control.link.pressure.load(std::memory_order_relaxed),
++        std::chrono::duration_cast<std::chrono::milliseconds>(
++          std::chrono::steady_clock::now().time_since_epoch()).count(), required);
++    }
++  };
++
+   struct sync_session_t {
++    live_transition transition;
+     sync_session_ctx_t *ctx;  ///< Shared capture/encode synchronization context.
+     std::unique_ptr<encode_session_t> session;  ///< Active encoder session used by the capture thread.
+   };
+@@ -2732,13 +2754,19 @@
+   // Only advertise a new raster once a candidate actually produced its first
+   // keyframe. The old encoder, capture lease, frame numbers, audio, input, RTP
+   // keys and RTSP connection all survive a rejected replacement.
+-  packet_t retune(stream::session_t *channel, platf::display_t &display, const encoder_t &encoder,
++  packet_t retune(stream::session_t *channel, const std::shared_ptr<platf::display_t> &disp,
++                  const encoder_t &encoder, live_transition &transition,
+                   config_t &config, platf::img_t &image, std::unique_ptr<encode_session_t> &session,
+                   int frame_nr, std::optional<std::chrono::steady_clock::time_point> timestamp) {
+     if (!channel) return {};
+     auto &target = jrc::session_rate(*channel);
+-    const auto format = target.format.take();
+-    const int original = target.requested.exchange(0, std::memory_order_acquire);
++    auto &display = *disp;
++    const bool preparing = transition.warming.valid();
++    if (preparing && transition.warming.wait_for(0ms) != std::future_status::ready) return {};
++    const auto format = preparing ? std::optional {transition.format} : target.format.take();
++    // Leave rate feedback queued until the new budget has actually taken
++    // effect. Use the newest ratio when committing, including a late cut.
++    const int original = format ? 0 : target.requested.exchange(0, std::memory_order_acquire);
+     if (!format && !original) return {};
+     // Preserve the live congestion factor on quality changes. A fixed-rate
+     // client sends no replacement budget, so its chosen rate stays intact.
+@@ -2750,7 +2778,7 @@
+       target.publish(config.bitrate);
+       return {};
+     }
+-    if (!format && requested && target.responsive.load(std::memory_order_relaxed)) {
++    if (!format && requested) {
+       if (auto nv = dynamic_cast<nvenc_encode_session_t *>(session.get()); nv && nv->reconfigure_bitrate(requested)) {
+         config.bitrate = requested;
+         target.publish(requested);
+@@ -2788,9 +2816,54 @@
+       next.framerateX100 = format->size.fps * 100;
+     }
+ 
+-    auto device = make_encode_device(display, encoder, next);
+-    if (!device) return {};
+-    auto candidate = make_encode_session(&display, encoder, next, image.width, image.height, std::move(device));
++    auto *nv = dynamic_cast<nvenc_encode_session_t *>(session.get());
++    if (format && !preparing && nv && next.width == config.width && next.height == config.height &&
++        nv->reconfigure_bitrate(next.bitrate, next.framerate)) {
++      config = next;
++      target.revised_ceiling = ceiling;
++      target.publish(config.bitrate);
++      display.requested_capture_fps.store(config.framerate, std::memory_order_release);
++      BOOST_LOG(info) << "Live cadence in-place " << config.framerate << " fps";
++      return {};
++    }
++    std::unique_ptr<encode_session_t> candidate;
++    if (preparing) {
++      try {
++        candidate = transition.warming.get();
++      } catch (const std::exception &) {
++        BOOST_LOG(warning) << "Live encoder preparation failed, continuing previous stream";
++        return {};
++      }
++      if (!candidate || next.width != transition.prepared.width ||
++          next.height != transition.prepared.height || next.framerate != transition.prepared.framerate ||
++          ceiling != transition.ceiling) return {};
++      if (next.bitrate != transition.prepared.bitrate) {
++        auto *new_nv = dynamic_cast<nvenc_encode_session_t *>(candidate.get());
++        if (!new_nv || !new_nv->reconfigure_bitrate(next.bitrate)) return {};
++      }
++    } else if (format && nv) {
++      transition.prepared = next;
++      transition.format = *format;
++      transition.ceiling = ceiling;
++      try {
++        // The new NVENC device has its own D3D11 context and input
++        // texture. Only the active thread accesses captured textures.
++        transition.warming = std::async(std::launch::async,
++          [disp, &encoder, next, w = image.width, h = image.height]() -> std::unique_ptr<encode_session_t> {
++            auto device = make_encode_device(*disp, encoder, next);
++            if (!device) return {};
++            return make_encode_session(disp.get(), encoder, next, w, h, std::move(device));
++          });
++      } catch (const std::exception &) {
++        return {};
++      }
++      finish.disable();
++      return {};
++    } else {
++      auto device = make_encode_device(display, encoder, next);
++      if (!device) return {};
++      candidate = make_encode_session(&display, encoder, next, image.width, image.height, std::move(device));
++    }
+     if (!candidate || candidate->convert(image)) return {};
+     candidate->request_idr_frame();
+     auto trial = std::make_shared<safe::mail_raw_t>()->queue<packet_t>("live-format");
+@@ -2901,6 +2974,7 @@
+ 
+     if (channel_data) jrc::session_rate(*channel_data).format.started(current_size(config));
+     auto ports = mail->event<input::touch_port_t>(mail::touch_port);
++    live_transition transition;
+     std::shared_ptr<platf::img_t> last_image;
+     while (true) {
+       bool requested_idr_frame = false;
+@@ -2969,11 +3043,11 @@
+         frame_timestamp = img->frame_timestamp;
+       }
+       packet_t replacement;
+-      if (last_image && channel_data && (img || jrc::session_rate(*channel_data).format.waiting() ||
++      if (last_image && channel_data && (img || transition.warming.valid() || jrc::session_rate(*channel_data).format.waiting() ||
+             jrc::session_rate(*channel_data).requested.load(std::memory_order_relaxed))) {
+         const auto prior = current_size(config);
+-        replacement = retune(channel_data, *disp, encoder, config, *last_image, session, frame_nr, frame_timestamp);
+-        if (replacement && !(prior == current_size(config))) {
++        replacement = retune(channel_data, disp, encoder, transition, config, *last_image, session, frame_nr, frame_timestamp);
++        if (!(prior == current_size(config))) {
+           ports->raise(make_port(disp.get(), config));
+           if (prior.fps != config.framerate) {
+             minimum_fps_target = config::video.minimum_fps_target > 0.0 ?
+@@ -3008,6 +3082,7 @@
+         break;
+       }
+ 
++      if (transition.skip(channel_data, config.framerate, replacement || requested_idr_frame || frame_nr <= 1)) continue;
+       if (!replacement && !requested_idr_frame && frame_nr > 1 && channel_data &&
+           jrc::session_rate(*channel_data).link.enabled.load(std::memory_order_relaxed) &&
+           packets->peek()) continue;
+@@ -3304,11 +3379,16 @@
+           auto *sample = frame_captured ? captured_image.get() : img.get();
+           const auto prior = current_size(ctx->config);
+           auto replacement = received_image && sample ?
+-            retune(ctx->channel_data, *disp, encoder, ctx->config, *sample, pos->session,
++            retune(ctx->channel_data, disp, encoder, pos->transition, ctx->config, *sample, pos->session,
+                    ctx->frame_nr, frame_timestamp) : packet_t {};
+           if (frame_captured && !replacement && (!sample || pos->session->convert(*sample))) {
+             BOOST_LOG(error) << "Could not convert image"sv;
+             ctx->shutdown_event->raise(true);
++            continue;
++          }
++          if (!(prior == current_size(ctx->config))) ctx->touch_port_events->raise(make_port(disp.get(), ctx->config));
++          if (pos->transition.skip(ctx->channel_data, ctx->config.framerate, replacement || recovery || ctx->frame_nr <= 1)) {
++            ++pos;
+             continue;
+           }
+           if (!replacement && !recovery && ctx->frame_nr > 1 && ctx->channel_data &&
+@@ -3318,7 +3398,6 @@
+             continue;
+           }
+           if (replacement) {
+-            if (!(prior == current_size(ctx->config))) ctx->touch_port_events->raise(make_port(disp.get(), ctx->config));
+             ++ctx->frame_nr;
+             ctx->packets->raise(std::move(replacement));
+           } else if (encode(ctx->frame_nr++, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp)) {

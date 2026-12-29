@@ -11,6 +11,9 @@ public:
     void reset(int requestedFps) {
         period = requestedFps >= 24 && requestedFps <= 240 ? 1000000 / requestedFps : 0;
         lastArrival = lastDisplay = previousBurst = due = -1;
+        moderateUntil = 0;
+        latePairs = 0;
+        late = false;
         smoothUntil = next = 0;
     }
 
@@ -24,6 +27,22 @@ public:
             // No debt after an idle desktop, suspend, or a long decoder stall.
             previousBurst = lastDisplay = -1;
             smoothUntil = 0;
+            moderateUntil = 0;
+            latePairs = 0;
+            late = false;
+        }
+        // Two successive late/early pairs indicate jitter even when the
+        // early frames are too far apart to count as a catch-up burst.
+        // Smooth only the early side, and only briefly. Late frames never
+        // wait for a full jitter buffer to fill.
+        if (lastArrival >= 0) {
+            const auto delta = now - lastArrival;
+            if (late && delta >= period / 2 && delta < period * 4 / 5) {
+                if (++latePairs >= 2) moderateUntil = now + 12 * period;
+            } else if (delta <= period * 6 / 5) {
+                latePairs = 0;
+            }
+            late = delta > period * 6 / 5 && delta < 2 * period;
         }
         if (lastArrival >= 0 && now - lastArrival < period / 2) {
             if (previousBurst >= 0 && now - previousBurst < 1500000)
@@ -38,6 +57,9 @@ public:
         if (now < smoothUntil) {
             const Time headroom = std::min<Time>(6500, 2 * period / 5);
             due = std::max(due, std::min(next, now + headroom));
+        } else if (now < moderateUntil) {
+            const Time headroom = std::min<Time>(4000, period / 4);
+            due = std::max(due, std::min(next, now + headroom));
         }
         return std::max<Time>(0, due - now);
     }
@@ -51,5 +73,7 @@ public:
     }
 private:
     Time period = 0, lastArrival = -1, lastDisplay = -1;
-    Time previousBurst = -1, smoothUntil = 0, next = 0, due = -1;
+    Time previousBurst = -1, smoothUntil = 0, next = 0, due = -1, moderateUntil = 0;
+    unsigned latePairs = 0;
+    bool late = false;
 };

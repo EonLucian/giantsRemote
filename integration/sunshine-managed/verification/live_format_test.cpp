@@ -80,4 +80,31 @@ int main() {
     report=host.observe(&request); // Redundant target still acknowledges without an encoder replacement.
     CHECK(report.epoch==request.epoch && report.serial==3 && !report.pending && !report.rejected && !host.take());
     std::puts("PASS live format session ownership, latest serial, concurrent requests, cooldown, failure and no-op");
+    jrc::live_format retired;
+    retired.started(original);
+    jrc::format_change stale{retired.observe().epoch,0,next};
+    CHECK(retired.observe(&stale).pending);
+    retired.started(original);
+    CHECK(retired.observe().pending && retired.take());
+    retired.started(original);
+    CHECK(retired.observe().rejected && !retired.observe().pending && retired.observe().actual==original);
+    jrc::cadence_limit cadence;
+    for (int t=0; t<=300; t+=10) CHECK(!cadence.skip(60,200,true,true,t,false));
+    CHECK(!cadence.skip(60,1000,true,false,500,false));
+    for (int t=1000; t<1700; t+=10) CHECK(!cadence.skip(60,250,true,true,t,false));
+    int kept=0;
+    for (int i=0; i<40; ++i) kept+=!cadence.skip(60,250,true,true,1700+i*16,false);
+    CHECK(kept==30 && cadence.fps(60)==45);
+    kept=0;
+    for (int i=0; i<60; ++i) kept+=!cadence.skip(60,250,true,true,2500+i*16,false);
+    CHECK(kept==30 && cadence.fps(60)==30);
+    CHECK(!cadence.skip(60,250,true,true,3500,true));
+    cadence.skip(60,1000,true,false,3600,false);
+    cadence.skip(60,1000,true,false,4800,false);
+    CHECK(cadence.fps(60)==45);
+    cadence.skip(60,1000,true,false,4900,false);
+    CHECK(!cadence.skip(60,1000,true,false,6100,false) && cadence.fps(60)==60);
+    CHECK(!cadence.skip(60,100,false,true,6200,false));
+    CHECK(!cadence.skip(30,100,true,true,7200,false) && cadence.fps(30)==30);
+    std::puts("PASS capture retirement, protected keyframes, 60/45/30 cadence and staged recovery");
 }

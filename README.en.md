@@ -21,7 +21,7 @@
 </td>
 <td width="50%" align="center" valign="top">
 
-[![Download the unsigned IPA for iPadOS 15 or later][ipad-badge]][ipad]
+[![Download the unsigned IPA. Built-in sign-in requires iPadOS 17 or later][ipad-badge]][ipad]
 
 **View or control**<br />Sign the IPA first
 
@@ -31,7 +31,7 @@
 </tr>
 </table>
 
-[Preview 4 notes][release] · [All releases][releases] · [Report an issue][issues]
+[Preview 5 notes][release] · [All releases][releases] · [Report an issue][issues]
 
 </div>
 
@@ -39,11 +39,9 @@
 
 Open giantsRemote on the computer you want to access. Two Windows PCs can control each other using the same EXE. You don’t need to install Java separately.
 
-These steps are for **Preview 4**. If you see **Sign in with Tailscale** (使用 Tailscale 登录), follow the [pairing instructions for built-in Tailscale](#built-in-sign-in).
-
-1. **Join the same Tailscale network.** Sign in to [Tailscale](https://tailscale.com/download) on each device and check that they can reach each other.
-2. **Sign in to giantsRemote.** Set up a username and password on the host computer. Use the same credentials on the other device.
-3. **Select the host.** Windows syncs your device list automatically. On iPad, tap **Add device** (添加设备) the first time and enter the computer’s Tailscale IPv4 address. Check the device identity and follow the pairing prompts.
+1. **Sign in on both devices.** Open giantsRemote, select **Sign in with Tailscale** (使用 Tailscale 登录) and use the same personal Tailscale account. You can skip the separate Tailscale installation. Built-in sign-in requires iPadOS 17 or later on iPad.
+2. **Check access.** If your network requires approval, approve both new devices and check that they can reach each other. You may need to pair again after upgrading.
+3. **Select the host.** Wait for **Ready for connections** (本机可被连接) in the Windows app. Select the computer on the other device and confirm the pairing. For manual setup, use the Tailscale IPv4 address shown in the host’s giantsRemote window.
 
 Choose **View** (开始观看) to check progress without sending keyboard or mouse input. Choose **Control** (开始控制) to interact with the desktop.
 
@@ -172,13 +170,13 @@ The streaming clients build on [Moonlight Qt](https://github.com/moonlight-strea
 </details>
 
 [windows-badge]: https://img.shields.io/badge/Windows_x64-Download_EXE-0969da?style=for-the-badge&labelColor=102d5b
-[ipad-badge]: https://img.shields.io/badge/iPadOS_15%2B-Download_IPA-008b87?style=for-the-badge&labelColor=103c4b
+[ipad-badge]: https://img.shields.io/badge/iPadOS_17%2B-Download_IPA-008b87?style=for-the-badge&labelColor=103c4b
 
 [releases]: https://github.com/EonLucian/giantsRemote/releases
 [pulls]: https://github.com/EonLucian/giantsRemote/compare
-[release]: https://github.com/EonLucian/giantsRemote/releases/tag/v0.2.0-preview.4
-[windows]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-Windows-x64.exe
-[windows-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-Windows-x64.exe.sha256
-[ipad]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-iPad.ipa
-[ipad-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-iPad.ipa.sha256
+[release]: https://github.com/EonLucian/giantsRemote/releases/tag/v0.2.0-preview.5
+[windows]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-Windows-x64.exe
+[windows-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-Windows-x64.exe.sha256
+[ipad]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-iPad.ipa
+[ipad-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-iPad.ipa.sha256
 [issues]: https://github.com/EonLucian/giantsRemote/issues

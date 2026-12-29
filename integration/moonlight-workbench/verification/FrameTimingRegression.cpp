@@ -30,6 +30,23 @@ int main() {
     pace.displayed(300000);
     CHECK(pace.wait(316666) == 0);
 
+    pace.reset(60);
+    auto deliver = [&](std::int64_t t) {
+        const auto delay = pace.wait(t);
+        pace.displayed(t + delay);
+        return delay;
+    };
+    CHECK(deliver(0) == 0 && deliver(21000) == 0);
+    CHECK(deliver(33333) < 1000 && deliver(54333) == 0);
+    CHECK(deliver(66666) == 4000);
+    CHECK(deliver(200000) == 0 && deliver(216666) == 0);
+    // 60 -> 3 -> 60 delivered FPS. The first new sample after each long
+    // gap is due immediately. No attempts to replay the missing frames.
+    pace.reset(60);
+    for (int i=0;i<60;i++) CHECK(deliver(i*16667LL) == 0);
+    for (int i=1;i<=15;i++) CHECK(deliver(59*16667LL+i*333333LL) == 0);
+    for (int i=1;i<=60;i++) CHECK(deliver((59+i)*16667LL+15*333333LL) == 0);
+    std::puts("PASS 60 -> 3 -> 60 FPS: no playback debt or delayed recovery");
     pace.reset(0);
     CHECK(pace.wait(1) == 0);
     pace.displayed(1);
