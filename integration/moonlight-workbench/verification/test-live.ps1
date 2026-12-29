@@ -15,7 +15,7 @@ foreach ($path in @($VcVars,$qt,$root,$PSScriptRoot)) {
     if ($path -match '[%"\r\n]') { throw 'Unsupported build path.' }
 }
 $runner = Join-Path $target 'verify-live.cmd'
-Copy-Item -LiteralPath "$headers/jrc_live_format.hpp","$headers/jrc_adaptive_rate.hpp" -Destination $target -Force
+Copy-Item -LiteralPath "$headers/jrc_live_format.hpp","$headers/jrc_adaptive_rate.hpp","$headers/jrc_link_control.hpp" -Destination $target -Force
 $build = @"
 @echo off
 setlocal

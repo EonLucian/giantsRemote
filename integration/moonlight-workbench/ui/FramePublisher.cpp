@@ -26,13 +26,17 @@ public:
         if(!original)return false;
         if(original->hw_frames_ctx){
             if(!pool || pool->data!=original->hw_frames_ctx->data){
+                auto* next=av_buffer_ref(original->hw_frames_ctx);
+                if(!next)return false;
                 if(download)av_frame_unref(download);
 #ifdef Q_OS_WIN
-                gpu.reset();textureFailed=false;
+                if(gpu && !gpu->changeInputPool(original,
+                        pool ? reinterpret_cast<const AVHWFramesContext*>(pool->data) : nullptr,
+                        reinterpret_cast<const AVHWFramesContext*>(next->data)))gpu.reset();
+                textureFailed=false;
 #endif
                 av_buffer_unref(&pool);
-                pool=av_buffer_ref(original->hw_frames_ctx);
-                if(!pool)return false;
+                pool=next;
                 directFailed=false;
             }
             const auto* context=reinterpret_cast<const AVHWFramesContext*>(pool->data);
@@ -137,7 +141,7 @@ private:
             store=std::move(replacement);
             allocatedWidth=storageWidth;
             allocatedHeight=storageHeight;
-            control.setFrameSpecification(generation);
+            pendingGeneration=generation;
         }
         const int slot=store->acquireWrite();
         if(slot<0)return false;
@@ -183,10 +187,15 @@ private:
             av_image_copy(destination,strides,planes,frame->linesize,target,frame->width,frame->height);
         }
         store->publish(slot);
+        if(pendingGeneration){
+            control.setFrameSpecification(pendingGeneration);
+            pendingGeneration=0;
+        }
         return true;
     }
 private:
     WorkbenchChannel control;
+    quint64 pendingGeneration=0;
     std::shared_ptr<FrameStore> store;
     static bool sameImage(const FrameStore::Layout& a,const FrameStore::Layout& b){
         return a.width==b.width && a.height==b.height && a.format==b.format &&

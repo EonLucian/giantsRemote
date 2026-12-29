@@ -9,9 +9,10 @@ parser.add_argument('--ms', type=int, default=45000)
 parser.add_argument('--true-color', action='store_true', help='Request full chroma and report the actual decoded format')
 parser.add_argument('--windows-net', action='store_true', help='Use the two app relays in the Windows network test')
 parser.add_argument('--tsnet', action='store_true', help='Only with the isolated Go transport fixture and a verification client')
-parser.add_argument('--stage', type=Path, default=root/'tools/sunshine-jrc-stage-smooth')
+parser.add_argument('--stage', type=Path, default=root/'tools/sunshine-jrc-stage-recovery')
 parser.add_argument('--responsive', action='store_true', help='Require negotiated feedback, bounded FEC and real rate changes')
 parser.add_argument('--require-nvenc', action='store_true', help='Require NVENC reconfiguration without an encoder replacement')
+parser.add_argument('--max-gap-ms', type=int, help='Fail if successive distinct video frames at the Qt window exceed this interval')
 parser.add_argument('--start-format', choices=('720p30','720p60','1080p30','1080p60','1440p30','1440p60'),
                     default='1440p60', help='Initial negotiated mode for live changes')
 mode = parser.add_mutually_exclusive_group()
@@ -22,6 +23,8 @@ layout = parser.add_mutually_exclusive_group()
 layout.add_argument('--dual', action='store_true', help='Capture two physical displays with temporary colour markers')
 layout.add_argument('--wide', action='store_true', help='Use a 5120x1440 encoder target for a single real source')
 args = parser.parse_args()
+if args.max_gap_ms is not None and args.max_gap_ms <= 0:
+    parser.error('--max-gap-ms must be positive')
 if args.require_nvenc:
     assert args.packet_loss and args.responsive
 if args.responsive:
@@ -156,3 +159,9 @@ if args.responsive:
         assert first<=92
     if args.require_nvenc:
         assert reconfigs>=2 and replacements==0
+if args.max_gap_ms is not None:
+    summary = re.search(r'Loopback new-frame swaps (\d+) max gap us (\d+)', '\n'.join(safe_client))
+    assert summary, 'Missing Qt frame-swap measurements. Rebuild the verification client'
+    swaps, longest = map(int, summary.groups())
+    assert swaps >= 2 and longest > 0, 'No distinct video frame intervals observed'
+    assert longest <= args.max_gap_ms * 1000, f'Longest new-frame gap {longest / 1000:.1f} ms exceeds {args.max_gap_ms} ms'

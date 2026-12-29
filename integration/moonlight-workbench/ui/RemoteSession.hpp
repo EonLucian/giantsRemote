@@ -13,6 +13,7 @@
 #ifdef Q_OS_WIN
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QWinEventNotifier>
 #endif
 #include <QVariantMap>
 
@@ -51,7 +52,7 @@ public:
         });
         poll.setInterval(100);
         connect(&poll, &QTimer::timeout, this, [this] {
-            frameSource.updateSpecification(channel.frameSpecification(),channel.frameRate());
+            updateFrameStore(); // Fallback if notification or attachment failed.
             const auto next = channel.read();
             if (next.phase != state.phase || next.control != state.control || next.minimized != state.minimized) {
                 const bool first = state.phase != 1 && next.phase == 1;
@@ -176,13 +177,26 @@ private:
         observedRate = sent;
         retryRate.observe(lastDevice,channel.rateLimit(),sent,lastTrafficAt);
     }
+    void updateFrameStore() {
+        frameSource.updateSpecification(channel.frameSpecification(),channel.frameRate());
+    }
+    void detachChannel() {
+#ifdef Q_OS_WIN
+        specificationNotifier.reset(); // Unregister before closing the event.
+#endif
+        channel.detach();
+    }
     bool launch(const QString& deviceId, bool control, bool recovery = false) {
         if (running() || deviceId.isEmpty() || deviceId.startsWith('-') || deviceId.size() > 128) return false;
-        channel.detach();
+        detachChannel();
         if (!channel.create(control)) return false;
 #ifdef Q_OS_WIN
         channel.allowTextures(QQuickWindow::graphicsApi()==QSGRendererInterface::Direct3D11 &&
                               !qEnvironmentVariableIsSet("GIANTSREMOTE_CPU_FRAMES"));
+        if(auto event=channel.specificationEvent()){
+            specificationNotifier=std::make_unique<QWinEventNotifier>(event);
+            connect(specificationNotifier.get(), &QWinEventNotifier::activated, this, &RemoteSession::updateFrameStore);
+        }
 #endif
         state = channel.read();
         frameSource.bind(channel.key());
@@ -328,7 +342,7 @@ private:
             routeChoice = QStringLiteral("all");
             restarting = true;
         }
-        channel.detach();
+        detachChannel();
         restartQueued = restarting;
         emit changed();
         if (restarting) {
@@ -352,6 +366,9 @@ private:
     bool resumeControl = false;
     bool restartQueued = false;
     WorkbenchChannel channel;
+#ifdef Q_OS_WIN
+    std::unique_ptr<QWinEventNotifier> specificationNotifier;
+#endif
     WorkbenchChannel::State state;
     bool stopping = false;
     bool watchPending = false;

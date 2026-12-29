@@ -4,6 +4,10 @@
 #include <QUuid>
 #include <atomic>
 #include <new>
+#ifdef Q_OS_WIN
+#include <QtCore/qt_windows.h>
+#include <memory>
+#endif
 
 // Local, versioned state for one owned viewer process. No network endpoint or input data.
 class WorkbenchChannel {
@@ -28,6 +32,13 @@ public:
         State initial;
         initial.control = control;
         new (memory.data()) Memory{initial.magic, None, pack(initial), 0, -1, -1, 0, 0};
+#ifdef Q_OS_WIN
+        // This event outlives each individual frame store. A viewer waiting
+        // on the retired store would otherwise miss the new store's first frame.
+        const auto name = specificationEventName();
+        specificationChanged.reset(CreateEventW(nullptr,FALSE,FALSE,
+            reinterpret_cast<LPCWSTR>(name.utf16())));
+#endif
         return true;
     }
     bool attach() {
@@ -39,7 +50,20 @@ public:
     QString key() const { return memory.key(); }
     void setNativeWindow(quint64 value) { if (memory.isAttached()) data()->window.store(value); }
     quint64 nativeWindow() { return memory.isAttached() ? data()->window.load() : 0; }
-    void setFrameSpecification(quint64 value) { if(memory.isAttached())data()->frameSpecification.store(value,std::memory_order_release); }
+    void setFrameSpecification(quint64 value) {
+        if(!memory.isAttached())return;
+        data()->frameSpecification.store(value,std::memory_order_release);
+#ifdef Q_OS_WIN
+        const auto name = specificationEventName();
+        if(auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,reinterpret_cast<LPCWSTR>(name.utf16()))){
+            SetEvent(event);
+            CloseHandle(event);
+        }
+#endif
+    }
+#ifdef Q_OS_WIN
+    HANDLE specificationEvent() const { return specificationChanged.get(); }
+#endif
     quint64 frameSpecification(){return memory.isAttached()?data()->frameSpecification.load(std::memory_order_acquire):0;}
     bool input(const Input& event){
         if(!memory.isAttached())return false;
@@ -118,7 +142,12 @@ public:
     quint32 lost() { return memory.isAttached() ? data()->lost.load() : 0; }
     quint32 recovered() { return memory.isAttached() ? data()->recovered.load() : 0; }
     bool congested() { return memory.isAttached() && data()->congested.load(); }
-    void detach() { if (memory.isAttached()) memory.detach(); }
+    void detach() {
+#ifdef Q_OS_WIN
+        specificationChanged.reset();
+#endif
+        if (memory.isAttached()) memory.detach();
+    }
     State read() {
         State result;
         if (memory.isAttached()) {
@@ -188,4 +217,8 @@ private:
                (state.rendered ? 16 : 0) | (state.interrupted ? 32 : 0) | (state.displaySwitched ? 64 : 0);
     }
     QSharedMemory memory;
+#ifdef Q_OS_WIN
+    QString specificationEventName() const { return QStringLiteral("Local\\giantsRemote.spec.")+key(); }
+    std::unique_ptr<void,decltype(&CloseHandle)> specificationChanged{nullptr,CloseHandle};
+#endif
 };

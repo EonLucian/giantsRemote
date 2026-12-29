@@ -43,12 +43,19 @@ struct TransitionSamples {
         int height, fps;
         qint64 startUs, longestUs = 0;
     };
+    struct Stall {
+        qint64 startUs, gapUs;
+        quint64 received;
+    };
     QElapsedTimer clock;
     std::mutex lock;
     std::vector<Sample> samples;
     std::atomic<quint64> latest{0}, synced{0};
     quint64 lastFrame = 0;
-    qint64 lastSwapUs = -1;
+    qint64 firstSwapUs = -1, lastSwapUs = -1;
+    quint64 swaps = 0, stallCount = 0;
+    qint64 longestUs = 0;
+    std::vector<Stall> stalls;
     QPointer<QQuickWindow> viewer;
 
     TransitionSamples() { clock.start(); }
@@ -67,16 +74,32 @@ struct TransitionSamples {
         const auto frame = synced.load();
         if (!frame || frame == lastFrame) return;
         const auto now = clock.nsecsElapsed() / 1000;
-        if (lastSwapUs >= 0 && !samples.empty()) {
-            auto& sample = samples.back();
-            if (now - sample.startUs < 1500000)
-                sample.longestUs = std::max(sample.longestUs, now - lastSwapUs);
+        if (lastSwapUs < 0) {
+            firstSwapUs = now;
+        } else {
+            const auto gap = now - lastSwapUs;
+            longestUs = std::max(longestUs, gap);
+            if (gap >= 75000) {
+                ++stallCount;
+                // FrameSource advances once per delivered frame. A large delta
+                // means delivery continued while the window wasn't swapping.
+                if (stalls.size() < 20) stalls.push_back({lastSwapUs - firstSwapUs, gap,
+                                                         frame > lastFrame ? frame - lastFrame : 0});
+            }
+            if (!samples.empty() && now - samples.back().startUs < 1500000)
+                samples.back().longestUs = std::max(samples.back().longestUs, gap);
         }
+        ++swaps;
         lastFrame = frame;
         lastSwapUs = now;
     }
     void report() {
         std::lock_guard<std::mutex> guard(lock);
+        qInfo() << "Loopback new-frame swaps" << swaps << "max gap us" << longestUs
+                << "gaps >=75ms" << stallCount;
+        for (const auto& stall : stalls)
+            qInfo() << "Loopback new-frame stall us" << stall.gapUs
+                    << "start ms" << stall.startUs / 1000 << "received" << stall.received;
         for (const auto& sample : samples)
             qInfo() << "Loopback longest new-frame gap in 1500 ms" << sample.height << sample.fps
                     << (sample.longestUs ? sample.longestUs : -1) << "us";
@@ -794,8 +817,7 @@ void startWorkbenchProbe(QObject* root)
         }
         const auto connections = std::make_shared<QSignalSpy>(session,&RemoteSession::connectionStarted);
         const auto samples = std::make_shared<TransitionSamples>();
-        if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LIVE_FORMAT"))
-            trackSwaps(session->frames(), samples);
+        trackSwaps(session->frames(), samples);
         auto* timer = new QTimer(window);
         timer->setInterval(500);
         QObject::connect(timer,&QTimer::timeout,item,[item,timer,session,services,connections,samples,elapsed=0,media=0,initial=0,minimum=0,clock=QElapsedTimer{},

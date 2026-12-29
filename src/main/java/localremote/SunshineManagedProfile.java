@@ -93,13 +93,18 @@ final class SunshineManagedProfile {
                             Map.of("id", "jrc-live-format-v1", "sha256", "7664e5372a3def81355f522ce1079e34562b70544e07db833dc2278eaf9e5beb"),
                             Map.of("id", "jrc-clipboard-v2", "sha256", "9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"),
                             Map.of("id", "jrc-clipboard-formats-v2", "sha256", "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107"))).toList();
+    private static final List<Map<String, String>> SMOOTH_RUNTIME_PATCHES =
+            Stream.concat(DESKTOP_RUNTIME_PATCHES.stream(), Stream.of(
+                    Map.of("id", "jrc-responsive-stream-v1", "sha256", "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),
+                    Map.of("id", "jrc-link-control-v2", "sha256", "50fefa05a4e70054fe2851ae119f3738b4eddfc7d98a67c5b066f3812197c3d4"),
+                    Map.of("id", "jrc-smooth-transitions-v1", "sha256", "a7c97fadf44a2ee4a271918c0e2e3ce7bfb6ba469d2714427aea7572bc874dda"))).toList();
     // Each digest covers sorted relative paths and hashes of all runtime files.
     private static final List<ReviewedRuntime> REVIEWED_RUNTIMES = List.of(
+            new ReviewedRuntime("7525b07559cd0196d38d737e55cea5fc2181b1ada804acdd5c49739239265e6b", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(SMOOTH_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", "jrc-recovery-timing-v1", "sha256", "07df6dd5409baaf2a74bfee0aeb9805536d8da4ef3d1f05263abf2b9b7101ae8"))).toList()),
             new ReviewedRuntime("9b130e2755794bfbc47a7d01e9455aaa2a54cd77f9592beaa1ef703e49c558ae", EFFECTIVE_GUARD_SHA256,
-                    Stream.concat(DESKTOP_RUNTIME_PATCHES.stream(), Stream.of(
-                            Map.of("id", "jrc-responsive-stream-v1", "sha256", "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),
-                            Map.of("id", "jrc-link-control-v2", "sha256", "50fefa05a4e70054fe2851ae119f3738b4eddfc7d98a67c5b066f3812197c3d4"),
-                            Map.of("id", "jrc-smooth-transitions-v1", "sha256", "a7c97fadf44a2ee4a271918c0e2e3ce7bfb6ba469d2714427aea7572bc874dda"))).toList()),
+                    SMOOTH_RUNTIME_PATCHES),
             new ReviewedRuntime("b36e9df6d8ec432e03eb10721437c19b761d5495fc5eb29c6a6d2af00cb38ff7", EFFECTIVE_GUARD_SHA256,
                     Stream.concat(DESKTOP_RUNTIME_PATCHES.stream(), Stream.of(
                             Map.of("id", "jrc-responsive-stream-v1", "sha256", "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),

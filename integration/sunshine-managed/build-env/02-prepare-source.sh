@@ -26,6 +26,7 @@
 #   0021  synchronize new text, rich text and image clipboard content.
 #   0022  negotiate delivery feedback and responsive video control.
 #   0023  prepare live NVENC transitions while the previous encoder streams.
+#   0024  service recovery requests after the capture wait and protect recovery frames.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"      # java-remote
 SRC="$ROOT/tools/sunshine-build-src"
@@ -33,6 +34,7 @@ PATCHES="$ROOT/integration/sunshine-managed/patches"
 PIN="3ced505895a5ed9304e46915d419c51670dc403a"
 declare -A PATCH_SHA=(
   ["0023-smooth-transitions.patch"]="a7c97fadf44a2ee4a271918c0e2e3ce7bfb6ba469d2714427aea7572bc874dda"
+  ["0024-recovery-timing.patch"]="07df6dd5409baaf2a74bfee0aeb9805536d8da4ef3d1f05263abf2b9b7101ae8"
   ["0022-responsive-stream.patch"]="d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"
   ["0020-live-format.patch"]="7664e5372a3def81355f522ce1079e34562b70544e07db833dc2278eaf9e5beb"
   ["0021-clipboard.patch"]="9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"
@@ -66,7 +68,7 @@ ORDER=("0001-jrc-managed-mode.patch" "0002-build-skip-wix-without-dotnet-sdk.pat
   "0018-session-access.patch"
   "0019-single-display-stream.patch"
   "0020-live-format.patch"
-  "0021-clipboard.patch" "0022-responsive-stream.patch" "0023-smooth-transitions.patch")
+  "0021-clipboard.patch" "0022-responsive-stream.patch" "0023-smooth-transitions.patch" "0024-recovery-timing.patch")
 
 if [ -e "$SRC/.git" ]; then
   echo "source tree exists: $SRC"

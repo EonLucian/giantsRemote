@@ -6,7 +6,8 @@ set -euo pipefail
 unset MSYS2_ARG_CONV_EXCL MSYS2_ENV_CONV_EXCL   # see 04-build-sunshine.sh: native tools need normal path conversion
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd -P)"
 BUILD="$ROOT/tools/sunshine-build"
-STAGE="$ROOT/tools/sunshine-jrc-stage-smooth"
+STAGE="$ROOT/tools/sunshine-jrc-stage-recovery"
+test -f "$ROOT/integration/sunshine-managed/patches/0024-recovery-timing.patch"
 test -f "$ROOT/integration/sunshine-managed/patches/0023-smooth-transitions.patch"
 test -f "$ROOT/integration/sunshine-managed/patches/0022-responsive-stream.patch"
 test -f "$ROOT/integration/sunshine-managed/patches/0021-clipboard.patch"

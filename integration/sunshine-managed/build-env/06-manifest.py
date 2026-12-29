@@ -86,7 +86,10 @@ def main() -> int:
     profiles.add_argument('--live-desktop', action='store_true')
     profiles.add_argument('--responsive', action='store_true')
     profiles.add_argument('--smooth', action='store_true')
+    profiles.add_argument('--recovery', action='store_true')
     args = parser.parse_args()
+    if args.recovery:
+        args.smooth = True
     if args.smooth:
         args.responsive = True
     if args.responsive:
@@ -132,6 +135,8 @@ def main() -> int:
         stage = STAGE.with_name('sunshine-jrc-stage-responsive')
     if args.smooth:
         stage = STAGE.with_name('sunshine-jrc-stage-smooth')
+    if args.recovery:
+        stage = STAGE.with_name('sunshine-jrc-stage-recovery')
     paced_display = args.paced_fixed_display or args.display_reconnect or args.desktop_services
     canvas_pick = args.canvas_point_selection or paced_display
     canvas_heartbeat = args.canvas_control_heartbeat or canvas_pick
@@ -287,6 +292,10 @@ def main() -> int:
         assert b'Live cadence in-place' in image and b'Live encoder preparation failed' in image
         assert sha256(source) == 'a7c97fadf44a2ee4a271918c0e2e3ce7bfb6ba469d2714427aea7572bc874dda'
         manifest['runtimePatches'].append({'id': 'jrc-smooth-transitions-v1', 'sha256': sha256(source)})
+    if args.recovery:
+        source = Path(__file__).resolve().parents[1] / 'patches/0024-recovery-timing.patch'
+        assert sha256(source) == '07df6dd5409baaf2a74bfee0aeb9805536d8da4ef3d1f05263abf2b9b7101ae8'
+        manifest['runtimePatches'].append({'id': 'jrc-recovery-timing-v1', 'sha256': sha256(source)})
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     print(json.dumps({k: manifest[k] for k in ('schema', 'sourceCommit', 'managedPatchId', 'managedPatchSha256', 'sunshineExeSha256', 'fileCount', 'totalBytes')}, indent=2))
     print('imports:', ', '.join(exe_imports))

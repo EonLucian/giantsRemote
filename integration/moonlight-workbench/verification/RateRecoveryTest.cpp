@@ -97,6 +97,58 @@ int sampling() {
     return 0;
 }
 
+#ifdef Q_OS_WIN
+// No periodic metrics timer here. A new mapping must wake a viewer that
+// is still subscribed to the old mapping, even if the first frame is static.
+int frameNotifications() {
+    WorkbenchChannel owner, worker;
+    CHECK(owner.create(false) && owner.specificationEvent());
+    CHECK(qputenv("JRC_WORKBENCH_SESSION_KEY",owner.key().toUtf8()));
+    CHECK(worker.attach());
+    qunsetenv("JRC_WORKBENCH_SESSION_KEY");
+    FrameSource source;
+    source.bind(owner.key());
+    QWinEventNotifier changes(owner.specificationEvent());
+    CHECK(changes.isEnabled());
+    QObject::connect(&changes,&QWinEventNotifier::activated,&source,[&]{
+        source.updateSpecification(owner.frameSpecification(),60);
+    });
+    const auto publish=[&](int width) -> std::shared_ptr<FrameStore> {
+        FrameStore::Layout layout;
+        layout.width=layout.visibleWidth=width;
+        layout.height=layout.visibleHeight=64;
+        layout.format=FrameStore::GpuRgba;
+        const auto generation=FrameStore::nextGeneration();
+        auto store=FrameStore::create(FrameStore::name(worker.key(),generation),layout,0);
+        if(!store)return {};
+        const int slot=store->acquireWrite();
+        if(slot<0)return {};
+        store->publish(slot);
+        worker.setFrameSpecification(generation);
+        return store;
+    };
+    const auto waitForFrame=[&](int width) {
+        QEventLoop loop;
+        QObject::connect(&source,&FrameSource::frameReady,&loop,&QEventLoop::quit);
+        QTimer::singleShot(1500,&loop,&QEventLoop::quit);
+        loop.exec();
+        return source.available() && source.referenceSize()==QSize(width,64);
+    };
+    auto first=publish(128);
+    CHECK(first && waitForFrame(128));
+    auto pinned=source.textureFrame();
+    CHECK(pinned && source.receivedFrames()==1);
+    auto skipped=publish(192);
+    auto latest=publish(256);
+    CHECK(skipped && latest && waitForFrame(256));
+    CHECK(pinned->layout().width==128 && source.receivedFrames()==2);
+    auto sameSize=publish(256);
+    CHECK(sameSize && waitForFrame(256) && source.receivedFrames()==3);
+    std::puts("PASS notified frame stores without polling, coalescing, retained lease and same-size recovery");
+    return 0;
+}
+#endif
+
 int producer() {
     WorkbenchChannel channel;
     CHECK(channel.attach());
@@ -169,6 +221,9 @@ int main(int argc,char** argv) {
     if (app.arguments().value(1)==QStringLiteral("stream")) return producer();
     CHECK(!policy());
     CHECK(!sampling());
+#ifdef Q_OS_WIN
+    CHECK(!frameNotifications());
+#endif
     RemoteSession session;
     const auto device = QStringLiteral("fixture-device");
     CHECK(session.setProperty("automatic",true));

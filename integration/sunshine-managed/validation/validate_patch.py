@@ -154,6 +154,7 @@ def main():
         (BASE / "patches" / "0021-clipboard.patch", "9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"),
         (BASE / "patches" / "0022-responsive-stream.patch", "d676c79239ec5fb53b1e127f31e78dae94d0650189cd961c80671e6847bb0d17"),
         (BASE / "patches" / "0023-smooth-transitions.patch", "a7c97fadf44a2ee4a271918c0e2e3ce7bfb6ba469d2714427aea7572bc874dda"),
+        (BASE / "patches" / "0024-recovery-timing.patch", "07df6dd5409baaf2a74bfee0aeb9805536d8da4ef3d1f05263abf2b9b7101ae8"),
     )
     require(digest((BASE / "desktop-services/jrc_link_control.hpp").read_bytes()) ==
             "50fefa05a4e70054fe2851ae119f3738b4eddfc7d98a67c5b066f3812197c3d4", "responsive link controller")
@@ -298,6 +299,15 @@ def main():
                 stream_source.index("presentation_time = ratecontrol_frame_start"),
                 "paced RTP timeline leaves actual capture timing available for host latency")
         checks.append("fixed 60 FPS physical displays pace the latest capture with lease checks and native timestamps")
+        wait = encode_run.index("cadence_timer->sleep_for")
+        retune = encode_run.index("replacement = retune(")
+        require(wait < encode_run.index("session->invalidate_ref_frames(") < retune
+                and wait < encode_run.index("session->request_idr_frame()") < retune
+                and "const bool required = replacement || recovery || frame_nr <= 1;" in encode_run
+                and "transition.skip(channel_data, config.framerate, required)" in encode_run
+                and "if (!required && channel_data &&" in encode_run,
+                "consume recovery after the capture wait and protect it from cadence and backlog skips")
+        checks.append("same-tick recovery for IDR and reference invalidation")
 
         admin_source = (tree / "src/confighttp.cpp").read_text(encoding="utf-8")
         shutdown = body(admin_source, "  void jrcShutdown(")
@@ -352,7 +362,7 @@ def main():
     require(git(upstream, "status", "--porcelain", "--untracked-files=no") == original_status, "mirror preserved")
     result = dict(status="static-source-validation-passed", sourceCommit=PIN,
                   patchSha256=digest(patch_data), changedSourceFiles=patched_count,
-                  checks=["pristine pinned mirror; replay and reverse of 0001–0023; deterministic 0001 reproduction", *checks],
+                  checks=["pristine pinned mirror; replay and reverse of 0001–0024; deterministic 0001 reproduction", *checks],
                   notPerformed=["Sunshine compilation", "Sunshine executable or --version/capabilities invocation", "capture/GPU/desktop/listener/stream tests", "service, driver, installer, firewall or global-setting actions"])
     if args.report:
         report = args.report.resolve()

@@ -49,6 +49,7 @@ grep -q 'capture_canvas(selected_screen)' "$SRC"/src/platform/windows/display_vr
 cmp "$SRC/src/jrc_clipboard.hpp" "$ROOT/integration/sunshine-managed/desktop-services/jrc_clipboard.hpp"
 cmp "$SRC/src/jrc_link_control.hpp" "$ROOT/integration/sunshine-managed/desktop-services/jrc_link_control.hpp"
 grep -q 'struct live_transition' "$SRC/src/video.cpp"
+grep -q 'const bool required = replacement || recovery || frame_nr <= 1;' "$SRC/src/video.cpp"
 grep -q '/jrc/format' "$SRC"/src/nvhttp.cpp
 grep -q '/jrc/clipboard/v2' "$SRC"/src/nvhttp.cpp
 # Inherit any proxy already configured by the caller. Do not log addresses.

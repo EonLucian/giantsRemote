@@ -62,6 +62,23 @@ public:
                shape.colorTransfer==frame->color_trc;
     }
 
+    // A bitrate change can replace FFmpeg's decoder pool on a recovery
+    // keyframe without changing the device or the displayed picture. Retire
+    // all views of the old input array, but keep compatible output slots.
+    bool changeInputPool(const AVFrame* frame,const AVHWFramesContext* previous,
+                         const AVHWFramesContext* next){
+        if(!previous || !supported(frame,next) || previous->device_ctx!=next->device_ctx ||
+           previous->sw_format!=next->sw_format || !matches(frame) || store->rejected())return false;
+        D3D11_TEXTURE2D_DESC desc{};
+        reinterpret_cast<ID3D11Texture2D*>(frame->data[0])->GetDesc(&desc);
+        if(desc.Width!=inputWidth || desc.Height!=inputHeight ||
+           desc.Format!=inputFormat(next->sw_format) || desc.MipLevels!=1 ||
+           desc.ArraySize>inputs.size())return false;
+        for(auto& view:inputs)view.Reset();
+        inputTextures.fill(nullptr);
+        return true;
+    }
+
     bool open(const AVFrame* frame, const AVHWFramesContext* hw, WorkbenchChannel& channel){
         auto* d=static_cast<AVD3D11VADeviceContext*>(hw->device_ctx->hwctx);
         if(!d||!d->device||!d->video_device||!d->video_context||!d->lock||!d->unlock)return false;
@@ -71,6 +88,8 @@ public:
         texture->GetDesc(&src);
         if(src.Format!=inputFormat(hw->sw_format)||src.Width<UINT(frame->width)||src.Height<UINT(frame->height)||
            src.MipLevels!=1||src.ArraySize>256)return false;
+        inputWidth=src.Width;
+        inputHeight=src.Height;
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
         desc.InputFrameFormat=D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         desc.InputWidth=src.Width;desc.InputHeight=src.Height;
@@ -189,6 +208,7 @@ private:
     quint64 generation=0;
     bool announced=false;
     UINT serial=0;
+    UINT inputWidth=0,inputHeight=0;
     int timeouts=0;
     ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
     ComPtr<ID3D11VideoProcessor> processor;
