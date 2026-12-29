@@ -2,6 +2,8 @@
 
 # <img src="docs/remote-desktop.svg" alt="giantsRemote" width="100%" />
 
+**简体中文** · [English](README.en.md)
+
 **换一块屏幕，接着用你的电脑。**<br />giantsRemote 是一款支持双屏分窗、剪贴板同步和文件传输的远程桌面工具。
 
 [首次连接](#首次连接) · [操作速查](#操作速查) · [常见问题](#常见问题) · [文档与扩展](#文档与扩展)
