@@ -26,12 +26,25 @@ final class UserAccount implements AutoCloseable {
     private static final String BINDING="JavaRemote-Account-v1";
     private final String name;
     private final byte[] key;
-    private boolean closed;
+    private volatile boolean closed;
+    private boolean tailnet;
 
     private UserAccount(String name,byte[] key){this.name=name;this.key=key.clone();}
+    static UserAccount tailnet(String name,byte[] key)throws IOException{
+        if(name==null || !name.matches("ts-[0-9a-f]{64}") || key.length!=32)throw new IOException("Tailscale 身份无效。");
+        UserAccount account=new UserAccount(name,key);
+        account.tailnet=true;
+        return account;
+    }
+    static UserAccount tailnet(TailIdentity owner)throws IOException{
+        byte[] master=new byte[32];
+        new java.security.SecureRandom().nextBytes(master);
+        try{return tailnet(owner.account(),master);}finally{Arrays.fill(master,(byte)0);}
+    }
+    boolean systemLogin(){return tailnet;}
     String name(){return name;}
     String id()throws IOException{return hexHash(name.getBytes(StandardCharsets.UTF_8));}
-    String scope()throws IOException{return HexFormat.of().formatHex(sign("local-account-scope-v1",new byte[0]));}
+    String scope()throws IOException{if(tailnet)return id();return HexFormat.of().formatHex(sign("local-account-scope-v1",new byte[0]));}
 
     static UserAccount fromPassword(String input,char[] password)throws IOException{
         String name=normalize(input);

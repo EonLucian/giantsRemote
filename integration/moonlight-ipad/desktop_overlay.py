@@ -171,16 +171,70 @@ def apply(files, edit):
     root = 'Limelight/ViewControllers'
     for part in ('JavaRemoteDesktop.h', 'JavaRemoteDesktop.inc', 'JavaRemoteLiveFormat.h',
                  'JavaRemoteLiveFormat.inc', 'JavaRemoteQualityControls.h', 'JavaRemoteClipboardWire.h',
-                 'JavaRemoteTransferPacing.h',
+                 'JavaRemoteTransferPacing.h', 'JavaRemoteViewportRaster.h',
                  'JavaRemoteClipboard.h', 'JavaRemoteClipboardMedia.h', 'JavaRemoteClipboard.inc',
                  'JavaRemoteRecovery.h', 'JavaRemoteRecovery.inc'):
         files[f'{root}/{part}'] = (HERE / part).read_text(encoding='utf-8')
+    # Keep actual sample geometry separate from the format requested by the
+    # controller. Record only a valid IDR accepted for submission, never a
+    # requested width or an old generation reused at renderer reset.
+    view_header = 'Limelight/Input/StreamView.h'
+    view_code = 'Limelight/Input/StreamView.m'
+    edit(view_header, '- (void)jrcSetAspectRatio:(float)ratio;',
+         '- (void)jrcSetAspectRatio:(float)ratio;\n- (void)jrcRecordRaster:(CGSize)size;\n- (CGSize)jrcObservedRaster;')
+    edit(view_code, '#import "StreamView.h"', '#import "StreamView.h"\n#import <objc/runtime.h>\nstatic char jrRasterKey;')
+    edit(view_code, '- (void)jrcSetAspectRatio:(float)ratio {', '''- (void)jrcRecordRaster:(CGSize)size {
+    objc_setAssociatedObject(self, &jrRasterKey, [NSValue valueWithCGSize:size], OBJC_ASSOCIATION_RETAIN);
+}
+
+- (CGSize)jrcObservedRaster {
+    NSValue *value = objc_getAssociatedObject(self, &jrRasterKey);
+    return value ? value.CGSizeValue : CGSizeZero;
+}
+
+- (void)jrcSetAspectRatio:(float)ratio {''')
+    renderer = 'Limelight/Stream/VideoDecoderRenderer.m'
+    # When packets arrive in a burst, keep decoding all references and let
+    # the system present the newest available picture without a stale queue.
+    # Leave normal arrival timing and user-requested pacing intact.
+    edit(renderer, '    [self->displayLayer enqueueSampleBuffer:sampleBuffer];', '''    if (LiGetPendingVideoFrames() > (framePacing ? 1 : 0)) {
+        CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer,true);
+        if (attachments && CFArrayGetCount(attachments)>0) {
+            CFMutableDictionaryRef flags = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments,0);
+            CFDictionarySetValue(flags,kCMSampleAttachmentKey_DisplayImmediately,kCFBooleanTrue);
+        }
+    }
+    if (@available(iOS 17.0,*)) {
+        [self->displayLayer.sampleBufferRenderer enqueueSampleBuffer:sampleBuffer];
+    } else {
+        [self->displayLayer enqueueSampleBuffer:sampleBuffer];
+    }''')
+    edit(renderer, '    // Hide the layer until', '    [_view jrcRecordRaster:CGSizeZero];\n\n    // Hide the layer until')
+    edit(renderer, '        // Tell our parent VC to hide the progress indicator', '''        if (self->displayLayer.status != AVQueuedSampleBufferRenderingStatusFailed) {
+            // The layer and input model intentionally use raster geometry rather
+            // than SPS pixel-aspect overrides. Respect visible sample aperture.
+            [_view jrcRecordRaster:CMVideoFormatDescriptionGetPresentationDimensions(formatDesc, false, true)];
+        } else {
+            [_view jrcRecordRaster:CGSizeZero];
+        }
+        // Tell our parent VC to hide the progress indicator''')
     controls = f'{root}/JavaRemoteStreamControls.inc'
     edit(controls, '    [super viewDidLayoutSubviews];', '    [super viewDidLayoutSubviews];\n    if (_jrcReady && !CGSizeEqualToSize(_jrcLastSize, _scrollView.bounds.size)) [self jrcPositionDesktop];')
     edit(controls, '        [weakSelf jrcUpdateStats];', '        [weakSelf jrcRefreshDesktop];\n        [weakSelf jrcUpdateStats];')
+    edit(controls, '_jrcReady && _jrcLayoutReady && !_jrcClosing',
+         '_jrcReady && _jrcLayoutReady && _jrcRasterSafe && !_jrcClosing')
+    edit(controls, '    _jrcFormat = [self jrcLabel:nil style:UIFontTextStyleSubheadline];',
+         '    _jrcFormat = [self jrcLabel:nil style:UIFontTextStyleSubheadline];\n    _jrcFitInfo = [self jrcLabel:nil style:UIFontTextStyleFootnote];')
+    edit(controls, '        _jrcFormat,\n', '        _jrcFormat, _jrcFitInfo,\n')
     stream = f'{root}/StreamFrameViewController.m'
+    edit(stream, '        if (!self->_jrcEnded && !self->_jrcClosing && !self->_jrcReady) [self jrcStartStreamControls];',
+         '''        if (!self->_jrcEnded && !self->_jrcClosing) {
+            if (!self->_jrcReady) [self jrcStartStreamControls];
+            CGSize raster = [self->_streamView jrcObservedRaster];
+            if (!CGSizeEqualToSize(raster, self->_jrcLastRaster)) [self jrcPositionDesktop];
+        }''')
     files[f'{root}/JavaRemoteDesktopClient.inc'] = (HERE / 'JavaRemoteDesktopClient.inc').read_text(encoding='utf-8')
-    edit(stream, '@implementation StreamFrameViewController {', '#if !TARGET_OS_TV\n#import <os/proc.h>\n#include "JavaRemoteDesktopClient.inc"\n#endif\n@implementation StreamFrameViewController {')
+    edit(stream, '@implementation StreamFrameViewController {', '#if !TARGET_OS_TV\n#import <os/proc.h>\n#include "JavaRemoteDesktopClient.inc"\n#include "JavaRemoteViewportRaster.h"\n#endif\n@implementation StreamFrameViewController {')
     main = f'{root}/MainFrameViewController.m'
     edit(main, '#include "JavaRemoteWorkbenchView.inc"', '#include "JavaRemoteDesktop.h"\n#include "JavaRemoteWorkbenchView.inc"')
     edit(main, '    JRWorkbenchView *_jrcWorkbench;', '    JRWorkbenchView *_jrcWorkbench;\n    NSArray *_jrcLaunchScreens;')
@@ -198,6 +252,8 @@ def apply(files, edit):
     edit('Limelight/Stream/StreamConfiguration.h', '@property NSString* host;', '''@property NSString* host;
 @property (nonatomic, copy) NSArray *jrScreens;
 @property (nonatomic, copy) NSString *jrScreenKey;
+@property (nonatomic) BOOL jrBothDisplays;
+@property (nonatomic) BOOL jrChangingDisplay;
 @property (nonatomic, copy) NSString *jrHostName;
 @property (nonatomic) BOOL jrRecovering;
 @property (nonatomic) BOOL jrResumeWatchOnly;
@@ -272,8 +328,9 @@ def apply(files, edit):
     info = '    // Only perform this check on GFE (as indicated by MJOLNIR in state value)'
     quality = 'Limelight/Stream/JavaRemoteQuality.h'
     files[quality] = (HERE / 'JavaRemoteQuality.h').read_text(encoding='utf-8')
+    files['Limelight/Stream/JavaRemoteHEVC444.inc'] = (HERE/'JavaRemoteHEVC444.inc').read_text(encoding='utf-8')
     edit('Limelight/Stream/StreamManager.m', '#import "StreamManager.h"',
-         '#import "StreamManager.h"\n#include "JavaRemoteQuality.h"')
+         '#import "StreamManager.h"\n#include "JavaRemoteQuality.h"\n#include "JavaRemoteHEVC444.inc"')
     edit('Limelight/Stream/StreamManager.m', info, """#if !TARGET_OS_TV
     if (_config.jrRecovering) {
         AppListResponse *apps = [AppListResponse new];
@@ -301,9 +358,21 @@ def apply(files, edit):
         _config.height = 2 * (int)(_config.height * factor / 2);
     }
     NSUserDefaults *jrDefaults = NSUserDefaults.standardUserDefaults;
+    // Keep the ordinary fallback codecs. Only prefer HEVC Rext when a
+    // hardware decoder actually emitted a 4:4:4 test frame on this device.
+    _config.supportedVideoFormats &= ~VIDEO_FORMAT_MASK_YUV444;
+    BOOL full = [jrDefaults boolForKey:@"GRTrueColor"] &&
+        GRSingleDisplay444(_config.jrBothDisplays,(int)_config.jrScreens.count,_config.jrScreenKey.length>0) &&
+        (_config.serverCodecModeSupport & SCM_HEVC_REXT8_444) &&
+        GRCanRequest444(_config.width,_config.height,_config.frameRate) &&
+        GRHardware444Available();
+    if (full) {
+        _config.supportedVideoFormats &= ~(VIDEO_FORMAT_MASK_AV1 | VIDEO_FORMAT_H265_MAIN10);
+        _config.supportedVideoFormats |= VIDEO_FORMAT_H265 | VIDEO_FORMAT_H265_REXT8_444;
+    }
     if (!_config.jrRecovering && [jrDefaults boolForKey:@"JRAutoBitrate"]) {
-        _config.bitRate = JRStartingKbps((int)[jrDefaults integerForKey:@"JRResolutionHeight"],
-                                         _config.frameRate, _config.width, _config.height);
+        _config.bitRate = GRChromaBudget(JRStartingKbps((int)[jrDefaults integerForKey:@"JRResolutionHeight"],
+                                         _config.frameRate, _config.width, _config.height),full);
     }
 #endif
 """ + info)
@@ -314,17 +383,16 @@ def apply(files, edit):
     _streamConfig.jrScreens = _jrcLaunchScreens;
     _streamConfig.jrScreenKey = JRDisplayKey(_jrcLaunchScreens, nil);
     CGSize raster = JRStreamRaster(_jrcLaunchScreens, CGSizeMake(_streamConfig.width, _streamConfig.height), _streamConfig.jrScreenKey);
-    if ((raster.width <= 4096 && raster.height <= 4096) ||
-        VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
-        _streamConfig.width = (int)raster.width;
-        _streamConfig.height = (int)raster.height;
-    }
+    raster = JRLimitRaster(raster,VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC));
+    _streamConfig.width = (int)raster.width;
+    _streamConfig.height = (int)raster.height;
 #endif''')
     edit(stream, '#include "JavaRemoteStreamRate.inc"', '#include "JavaRemoteDesktop.h"\n#include "JavaRemoteQualityControls.h"\n#include "JavaRemoteRecovery.h"\n#include "../Stream/JavaRemoteQuality.h"\n#include "JavaRemoteStreamRate.inc"')
     edit(stream, '    BOOL _jrcRequestOn;', '''    BOOL _jrcRequestOn;
     JRDesktopClient *_jrcDesktop, *_jrcRecoveryClient;
     BOOL _jrcPrivacyClear;
     UIAlertController *_jrcRecoveryAlert;
+    CFTimeInterval _jrcRecoveryStarted;
     JRLiveFormat _jrcLive;
     int _jrcBudgetKbps;
     uint32_t _jrcVideoPackets, _jrcFecRecovered, _jrcFecFailed;
@@ -335,7 +403,9 @@ def apply(files, edit):
     BOOL _jrcLiveScheduled, _jrcLivePosting;
     UIView *_jrcViewport;
     UIButton *_jrcLayoutRetry;
-    BOOL _jrcLayoutReady;
+    UILabel *_jrcFitInfo;
+    BOOL _jrcLayoutReady, _jrcRasterSafe;
+    CGSize _jrcLastRaster;
     NSArray *_jrcScreens;
     NSString *_jrcScreenID;
     CGSize _jrcLastSize;

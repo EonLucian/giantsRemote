@@ -27,6 +27,86 @@ public final class DeviceUpdatesTest {
         signer.initSign(key);signer.update(r.body());
         return new DeviceUpdates.Release(NEXT,r.length(),r.digest(),Base64.getEncoder().encodeToString(signer.sign()));
     }
+    static void delta(Path root,KeyPair keys)throws Exception{
+        Path original=root.resolve("fixture.exe"),manifest=root.resolve("windows.json"),cache=root.resolve("windows.payload");
+        byte[] before=new byte[5*1024*1024+29];
+        new Random(42).nextBytes(before);
+        byte[] after=new byte[before.length+387];
+        System.arraycopy(before,0,after,0,791);
+        System.arraycopy(before,791,after,791+387,before.length-791);
+        after[after.length-7]^=1;
+        Files.write(original,before);
+        Files.write(cache,after);
+        String base=SunshineManagedProfile.digest(original);
+        var release=sign(cache,keys.getPrivate());
+        Files.writeString(manifest,Json.stringify(release.json()));
+        var index=UpdateBlocks.scan(cache);
+        var table=UpdateBlocks.encode(index);
+        check(index.equals(UpdateBlocks.parse(table,after.length)),"block index roundtrip");
+        check(table.length<AccountPeerProtocol.replyLimit("update"),"index fits");
+        for(int len:List.of(-1,0,1,DeviceUpdates.BLOCK+1)){
+            byte[] forged=table.clone();
+            java.nio.ByteBuffer.wrap(forged).putInt(4,len);
+            try{UpdateBlocks.parse(forged,after.length);throw new AssertionError("malformed index");}
+            catch(IOException expected){}
+        }
+        try(var publisher=new DeviceUpdates(cache,manifest,release.digest(),NEXT,keys.getPublic())){
+            publisher.checkNow();
+            var advertised=new HashMap<String,Object>();
+            waitFor(()->{publisher.advertise(advertised);return advertised.containsKey("windowsRelease");});
+            check(advertised.get("windowsDelta").equals(1),"delta capability");
+            UpdateBlocks.Fetch read=(a,h,p)->publisher.binaryBlock(Map.of("digest",h,"offset",p));
+            // A corrupt binary response leaves the original installed and cannot trigger a restart.
+            try(var remote=new DeviceUpdates(original,manifest,base,OLD,keys.getPublic())){
+                remote.observe("fixture",release.json(),true);
+                remote.confirm(release.digest(),null,(a,h,p)->{
+                    var bytes=read.read(a,h,p);
+                    if(p>=0)bytes[0]^=1;
+                    return bytes;
+                });
+                waitFor(()->Boolean.FALSE.equals(remote.view().get("busy")));
+                check(SunshineManagedProfile.digest(original).equals(base),"bad delta replaced original");
+                rejectRestart(remote);
+            }
+            // A validly framed index can still describe the wrong file. Verify the signed whole-file hash.
+            var sourceIndex=UpdateBlocks.encode(UpdateBlocks.scan(original));
+            try(var remote=new DeviceUpdates(original,manifest,base,OLD,keys.getPublic())){
+                var inconsistent=new DeviceUpdates.Release(NEXT,release.length(),base,release.signature());
+                remote.observe("fixture",inconsistent.json(),true);
+                check(!remote.view().containsKey("digest"),"unsigned offer accepted");
+                remote.observe("fixture",release.json(),true);
+                remote.confirm(release.digest(),null,(a,h,p)->sourceIndex);
+                waitFor(()->Boolean.FALSE.equals(remote.view().get("busy")));
+                check(SunshineManagedProfile.digest(original).equals(base),"wrong length changed original");
+                rejectRestart(remote);
+            }
+            var transferred=new java.util.concurrent.atomic.AtomicLong();
+            var retry=new java.util.concurrent.atomic.AtomicBoolean();
+            try(var remote=new DeviceUpdates(original,manifest,base,OLD,keys.getPublic())){
+                remote.observe("fixture",release.json(),true);
+                remote.confirm(release.digest(),null,(a,h,p)->{
+                    if(p>=0 && retry.compareAndSet(false,true))throw new IOException("temporary network interruption");
+                    byte[] data=read.read(a,h,p);
+                    transferred.addAndGet(data.length);
+                    return data;
+                });
+                waitFor(()->Boolean.FALSE.equals(remote.view().get("busy")));
+                check(remote.verifiedRestart().equals(original),"delta receipt");
+                check(retry.get()&&transferred.get()<after.length/3,"content resynchronization after insertion");
+                check(SunshineManagedProfile.digest(original).equals(release.digest()),"delta digest");
+            }
+            Files.write(original,before);
+            // Simulate a v1 advertisement. Do not attempt unsupported requests.
+            try(var legacy=new DeviceUpdates(original,manifest,base,OLD,keys.getPublic())){
+                legacy.observe("fixture",release.json());
+                legacy.confirm(release.digest(),(a,h,p)->(String)publisher.chunk(Map.of("digest",h,"offset",p)).get("block"),
+                    (a,h,p)->{throw new IOException("v1 has no block index");});
+                waitFor(()->Boolean.FALSE.equals(legacy.view().get("busy")));
+                check(legacy.verifiedRestart().equals(original),"legacy full transfer");
+            }
+            System.out.println("PASS delta insertion, corrupt responses, retry, legacy fallback and final digest");
+        }
+    }
     public static void main(String[] args)throws Exception{
         var keys=KeyPairGenerator.getInstance("RSA");
         keys.initialize(2048);
@@ -77,6 +157,7 @@ public final class DeviceUpdatesTest {
                 check(Files.readString(exe).equals("old")&&!Boolean.TRUE.equals(remote.view().get("installed")),"bad bytes");
                 rejectRestart(remote);
             }
+            delta(root,pair);
             System.out.println("PASS signed publisher updates, alternate EXE, in-place replacement, consent and restart checks");
         }finally{
             for(Path path:List.of(entry,cache,receipt,exe,root))Files.deleteIfExists(path);

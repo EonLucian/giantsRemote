@@ -7,6 +7,7 @@ extern "C" {
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 }
 
@@ -89,6 +90,15 @@ private:
         default:format=FrameStore::Bgra;target=AV_PIX_FMT_BGRA;break;
         }
         FrameStore::Layout layout;
+        layout.hardware=original->hw_frames_ctx?1:0;
+        const auto* descriptor=av_pix_fmt_desc_get(source);
+        if(descriptor && descriptor->nb_components>=3 &&
+           !(descriptor->flags & (AV_PIX_FMT_FLAG_RGB|AV_PIX_FMT_FLAG_HWACCEL|AV_PIX_FMT_FLAG_PAL))){
+            layout.depth=descriptor->comp[0].depth;
+            if(descriptor->log2_chroma_w==0 && descriptor->log2_chroma_h==0)layout.chroma=444;
+            if(descriptor->log2_chroma_w==1 && descriptor->log2_chroma_h==0)layout.chroma=422;
+            if(descriptor->log2_chroma_w==1 && descriptor->log2_chroma_h==1)layout.chroma=420;
+        }
         layout.width=frame->width;layout.height=frame->height;layout.format=format;
         if(layout.width<=0||layout.height<=0||layout.width>16384||layout.height>16384||
            original->crop_left>=size_t(layout.width)||original->crop_right>=size_t(layout.width)-original->crop_left||
@@ -160,9 +170,13 @@ private:
                                            target,SWS_BILINEAR,nullptr,nullptr,nullptr);
             if(!converter){store->abandon(slot);return false;}
             const int matrix=original->colorspace==AVCOL_SPC_BT2020_NCL||original->colorspace==AVCOL_SPC_BT2020_CL?SWS_CS_BT2020:
-                             original->colorspace==AVCOL_SPC_BT709?SWS_CS_ITU709:SWS_CS_ITU601;
+                             original->colorspace==AVCOL_SPC_BT470BG||original->colorspace==AVCOL_SPC_SMPTE170M?
+                             SWS_CS_ITU601:SWS_CS_ITU709;
             const int* coefficients=sws_getCoefficients(matrix);
-            sws_setColorspaceDetails(converter,coefficients,original->color_range==AVCOL_RANGE_JPEG,coefficients,1,0,1<<16,1<<16);
+            if(sws_setColorspaceDetails(converter,coefficients,original->color_range==AVCOL_RANGE_JPEG,
+                                        coefficients,1,0,1<<16,1<<16)<0 && layout.chroma){
+                store->abandon(slot);return false;
+            }
             if(sws_scale(converter,frame->data,frame->linesize,0,frame->height,destination,strides)!=frame->height){store->abandon(slot);return false;}
         }else{
             const uint8_t* planes[4]{frame->data[0],frame->data[1],frame->data[2],frame->data[3]};
@@ -176,6 +190,7 @@ private:
     std::shared_ptr<FrameStore> store;
     static bool sameImage(const FrameStore::Layout& a,const FrameStore::Layout& b){
         return a.width==b.width && a.height==b.height && a.format==b.format &&
+               a.chroma==b.chroma && a.depth==b.depth && a.hardware==b.hardware &&
                a.left==b.left && a.top==b.top && a.visibleWidth==b.visibleWidth &&
                a.visibleHeight==b.visibleHeight && a.colorSpace==b.colorSpace &&
                a.colorTransfer==b.colorTransfer && a.colorRange==b.colorRange;

@@ -10,14 +10,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 /** Local pipe owned by the workbench. Media and remote authorization stay in the existing backend. */
 final class WorkbenchLocalAccess {
     private final WorkbenchReceiver receiver;
     private String message="";
     private TailscaleStatus.Result network;
-    private CompletableFuture<TailscaleStatus.Snapshot> detection;
+    private final EmbeddedNetwork engine;
+    private String display="";
+    private String activeToken="";
+    private Map<String,String> paths=Map.of();
     private List<String> candidates=List.of();
     private boolean freshNetwork, explicitDiscovery;
     private long discoveryUntil;
@@ -52,6 +54,7 @@ final class WorkbenchLocalAccess {
         }
         deviceId=Files.readString(identity).strip();
         try{UUID.fromString(deviceId);}catch(IllegalArgumentException invalid){throw new IOException("本机设备记录无效。");}
+        engine=new EmbeddedNetwork(application,accountDirectory);
         receiver=new WorkbenchReceiver(application,profiles,accountDirectory);
     }
 
@@ -65,14 +68,8 @@ final class WorkbenchLocalAccess {
 
     private void serve() throws Exception {
         try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
-            detectNetwork();
-            try{
-                account=UserAccount.remembered(accountDirectory,secrets);
-                if(account!=null)prepareAccount();
-            } catch(Exception unavailable) {
-                closeAccount(false);
-                message="登录记录或设备列表无法读取，请重新登录。";
-            }
+            try{detectNetwork();}
+            catch(IOException unavailable){message="内置网络暂时不可用，请重试。";}
             replyAndStart();
             for (String line; (line = input.readLine()) != null;) {
                 if (line.length() > 65536) break;
@@ -95,11 +92,12 @@ final class WorkbenchLocalAccess {
             }
         } finally {
             try { closeAccount(false); }
-            finally { receiver.close(); }
+            finally { engine.close();receiver.close(); }
         }
     }
 
     private void closeAccount(boolean logout) {
+        paths=Map.of();display="";activeToken="";
         if(updates!=null){updates.close();updates=null;}
         var prior=account;
         var previous=peers;
@@ -126,29 +124,16 @@ final class WorkbenchLocalAccess {
                 detectNetwork();
                 autoOnline();
             }
-            case "login" -> {
-                if(account!=null)throw new IOException("请先退出当前账号。");
-                Object raw=request.remove("password");
-                char[] password=(raw instanceof String value?value:"").toCharArray();
-                try{
-                    var candidate=UserAccount.fromPassword(text(request,"username"),password);
-                    account=candidate;
-                    try {
-                        prepareAccount();
-                        candidate.remember(accountDirectory,secrets);
-                    } catch(Exception failed) {
-                        closeAccount(false);
-                        throw failed;
-                    }
-                }finally{java.util.Arrays.fill(password,'\0');}
+            case "login","network-connect" -> {
+                if(request.containsKey("password")||request.containsKey("username"))throw new IOException("请使用新版 Tailscale 登录。");
+                engine.tick(true);
+                refreshNetwork();detectNetwork();autoOnline();
             }
             case "logout" -> {
-                // Do not interrupt a working account if its remembered login cannot be removed.
-                // Once removed, a slow or failing host shutdown must never log it back in.
-                try {Files.deleteIfExists(accountDirectory.resolve("account.dpapi"));}
-                catch (IOException failed) {throw new IOException("无法清除本机登录记录，尚未退出账号。");}
+                engine.logout();
                 closeAccount(true);
-                message="已退出账号";
+                network=engine.current().status().local();
+                message="已退出本机 Tailscale 账号";
             }
             case "account-add" -> {
                 requireAccountPeers();peers.add(text(request,"address"));message="已验证并同步设备";
@@ -178,6 +163,9 @@ final class WorkbenchLocalAccess {
                 updates.confirm(text(request,"digest"),(address,digest,position)->{
                     if(source==null)throw new IOException("发布设备不在线。");
                     return source.updateBlock(address,digest,position);
+                },(address,digest,position)->{
+                    if(source==null)throw new IOException("发布设备不在线。");
+                    return source.binaryUpdateBlock(address,digest,position);
                 });
             }
             case "screen-on", "screen-off", "screen-driver" ->
@@ -192,6 +180,7 @@ final class WorkbenchLocalAccess {
 
     private void prepareAccount() throws IOException {
         accountScope=account.scope();
+        activeToken=engine.token();
         accountDevices=new AccountDevices(accountDirectory,accountScope,deviceId,secrets);
         var folders=new TransferInboxes(Path.of(System.getProperty("user.home"),"Downloads","JavaRemote"),
                 accountDirectory,accountScope,secrets);
@@ -218,25 +207,44 @@ final class WorkbenchLocalAccess {
         discoveryUntil=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
     }
 
-    private void detectNetwork() {
+    private void detectNetwork()throws IOException {
+        engine.tick(false);
+        var current=engine.current();
+        var snapshot=current.status();
+        var local=snapshot.local();
+        if(account!=null && (!account.name().equals(current.account()) || !engine.token().equals(activeToken) ||
+                network==null || !java.util.Objects.equals(network.address(),local.address())))closeAccount(false);
+        network=local;
+        if(current.account().isEmpty()){
+            message=switch(local.state()){
+                case STOPPED -> "登录后会自动恢复连接，无需安装独立客户端。";
+                case LOGIN_REQUIRED -> current.login().isEmpty()
+                        ? engine.waitingForLogin() ? "正在获取 Tailscale 授权链接…" : "请检查网络，点击「使用 Tailscale 登录」重试。"
+                        : engine.browserRequested() ? "请在浏览器完成 Tailscale 登录，之后返回工作台。"
+                        : "点击「使用 Tailscale 登录」，在浏览器中授权这台设备。";
+                case APPROVAL_REQUIRED -> "请在 Tailscale 管理页批准这台设备。";
+                case STARTING -> "正在启动内置网络…";
+                default -> "内置网络暂不可用，请检查网络和账号授权。";
+            };
+            return;
+        }
+        if(account==null){
+            account=UserAccount.tailnet(current);
+            try{prepareAccount();}catch(IOException failed){closeAccount(false);throw failed;}
+        }
+        display=current.display();
         long now=System.currentTimeMillis();
-        if (detection!=null && detection.isDone()) {
-            var snapshot=detection.getNow(null);
-            network=snapshot.local();
-            candidates=snapshot.peers();
+        if(!candidates.equals(snapshot.peers()) || now>=nextNetworkCheck || nextNetworkCheck-now>10000){
             freshNetwork=true;
-            detection=null;
-            nextNetworkCheck=now+(network.state()==TailscaleStatus.State.CONNECTED && network.address()!=null?10_000:3_000);
+            candidates=snapshot.peers();
+            nextNetworkCheck=now+9000;
         }
-        if (detection==null && (now>=nextNetworkCheck || nextNetworkCheck-now>10_000)) {
-            detection=CompletableFuture.supplyAsync(TailscaleStatus::snapshot)
-                    .exceptionally(unavailable->new TailscaleStatus.Snapshot(new TailscaleStatus.Result(TailscaleStatus.State.UNKNOWN,null)));
-        }
+        paths=snapshot.paths();
     }
 
     private boolean syncing(){
         if(account==null||!explicitDiscovery)return false;
-        if(discoveryUntil-System.nanoTime()>0 && (detection!=null||freshNetwork||peers!=null&&peers.syncing()))return true;
+        if(discoveryUntil-System.nanoTime()>0 && (freshNetwork||peers!=null&&peers.syncing()))return true;
         explicitDiscovery=false;
         return false;
     }
@@ -273,14 +281,14 @@ final class WorkbenchLocalAccess {
             String id=UserAccount.hexHash(deviceId.getBytes(StandardCharsets.UTF_8));
             var pending=new AccountDevices.Device(deviceId,name,address,47989,id,now,false,0,false,true);
             try {
-                var next=new AccountPeers(account,accountDevices,pending);
+                var channels=new TailChannels(account,address,engine.token(),engine::current,java.time.Clock.systemUTC());
+                var next=AccountPeers.embedded(account,accountDevices,pending,channels);
                 next.attach(transfers);
                 var previous=peers;
                 peers=next;
                 if(previous!=null)previous.close();
             } catch(IOException occupied) {
-                if (peers==null) peers=AccountPeers.outgoing(account,accountDevices,
-                        new AccountDevices.Device(deviceId,name,address,47989,id,now,false,0,false,false));
+                if(peers==null)throw new IOException("无法启动本机内置网络接口。");
                 nextBindAttempt=now+5_000;
             }
         }
@@ -288,6 +296,7 @@ final class WorkbenchLocalAccess {
         // the management endpoint, host certificate creation or a free listener.
         peers.updateChannel(updates);
         peers.controlClient(controlClient);
+        peers.paths(paths);
         if(freshNetwork){
             freshNetwork=false;
             peers.refreshDiscovery();
@@ -306,8 +315,32 @@ final class WorkbenchLocalAccess {
         var snapshot = receiver.view();
         state.put("ok",ok);
         state.put("loggedIn",account!=null);
-        state.put("username",account==null?"":account.name());
-        state.put("accountDevices",peers!=null?peers.view():accountDevices==null?List.of():accountDevices.view(System.currentTimeMillis()));
+        state.put("username",display);
+        state.put("embedded",true);
+        List<Map<String,Object>> rows=peers!=null?peers.view():accountDevices==null?List.of():accountDevices.view(System.currentTimeMillis());
+        if(peers!=null){
+            var targets=new java.util.TreeMap<String,Integer>();
+            for(var row:rows){
+                String ip=text(row,"address");
+                if(paths.containsKey(ip) && Boolean.TRUE.equals(row.get("online")) && !Boolean.FALSE.equals(row.get("host")) &&
+                        row.get("port") instanceof Number port && accountDevices.authenticated(text(row,"id"),ip,System.currentTimeMillis()))
+                    targets.put(ip,port.intValue());
+            }
+            engine.routes(peers.listeningPort(),peers.mediaPort(),targets);
+        }
+        state.put("accountDevices",rows);
+        var routes=new LinkedHashMap<String,String>();
+        if(peers!=null)for(var row:rows){
+            String peerAddress=text(row,"address");
+            String path=paths.getOrDefault(peerAddress,"");
+            if(!path.isEmpty() && accountDevices.authenticated(text(row,"id"),peerAddress,System.currentTimeMillis()))
+                routes.put(peerAddress,path);
+        }
+        state.put("paths",routes);
+        state.put("networkAuto",engine.enabled());
+        state.put("networkBusy",network!=null&&network.state()==TailscaleStatus.State.STARTING);
+        state.put("networkNote",account==null?message:"仅限同一 Tailscale 账号的设备");
+        state.put("networkState",network==null?"":network.state().name());
         state.put("readyPair",readyPair);
         state.put("starting",account!=null && (network==null || snapshot.starting()));
         state.put("syncing",syncing());
@@ -319,7 +352,7 @@ final class WorkbenchLocalAccess {
         state.put("update",updates==null?Map.of("message","请使用带设备更新签名的便携版。"):updates.view());
         state.put("receivingStream",receiver.receivingStream());
         state.put("superScreen", receiver.screenView());
-        state.put("message",account==null && !snapshot.message().isEmpty()?snapshot.message():message);
+        state.put("message",message);
         state.put("network",network == null ? "正在检测…" : network.label());
         state.put("suggestedAddress",network == null || network.address() == null ? "" : network.address());
         state.put("address",peers == null ? "" : peers.address());

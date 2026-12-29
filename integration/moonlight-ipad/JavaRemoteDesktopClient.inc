@@ -27,6 +27,7 @@
         _jrPin = [cert copy];
         _jrRequest = dispatch_group_create();
         NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        if (!GRConfigureSession(configuration,_jrBase)) return nil;
         configuration.timeoutIntervalForRequest = 2;
         configuration.timeoutIntervalForResource = 4;
         configuration.URLCache = nil;
@@ -163,7 +164,8 @@ static BOOL JRDecimalString(id value, NSUInteger digits) {
 // Runs on the workbench's background launch queue, in parallel with app discovery.
 - (NSArray *)initialScreens {
     if (NSThread.isMainThread) return nil;
-    dispatch_group_wait(_jrRequest, dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC));
+    // This runs off the UI thread. Allow time for the first routed TLS handshake.
+    dispatch_group_wait(_jrRequest, dispatch_time(DISPATCH_TIME_NOW, 1800LL * NSEC_PER_MSEC));
     return self.latestReport[@"displays"];
 }
 

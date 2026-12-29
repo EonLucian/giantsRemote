@@ -1,15 +1,19 @@
 """Prepare the giantsRemote iPad preview from the reviewed iOS source snapshot."""
 
 from argparse import ArgumentParser
+from datetime import datetime, timezone
 from pathlib import Path
+import os
 import plistlib
 import posixpath
 import re
 import shutil
 import desktop_overlay
+import tablet_overlay
 import workbench_overlay
 import stream_overlay
 import account_overlay
+import network_overlay
 import subprocess
 
 
@@ -123,13 +127,16 @@ def prepare(source):
     info = plistlib.loads(stock(plist_name).encode('utf-8'))
     info['CFBundleDisplayName'] = 'giantsRemote'
     info['CFBundleName'] = 'giantsRemote'
+    # Preserved across personal re-signing even if CFBundleVersion is replaced.
+    info['GRBuild'] = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')
+    info['NSCameraUsageDescription'] = '扫描你自己电脑上的配对二维码。照片只在本机识别。'
     info['CADisableMinimumFrameDurationOnPhone'] = True
     info.pop('UIRequiresFullScreen', None)
     info['UISupportedInterfaceOrientations~ipad'] = [
         'UIInterfaceOrientationPortrait', 'UIInterfaceOrientationPortraitUpsideDown',
         'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'
     ]
-    info['NSLocalNetworkUsageDescription'] = 'giantsRemote 通过已连接的 Tailscale 网络访问你的 Windows 主机。'
+    info['NSLocalNetworkUsageDescription'] = '通过局域网或 Tailscale 连接你配对的电脑，检查更新并接收协助。'
     info['NSBluetoothAlwaysUsageDescription'] = 'giantsRemote 在你开启控制后使用支持的蓝牙鼠标。'
     info['NSBluetoothPeripheralUsageDescription'] = info['NSBluetoothAlwaysUsageDescription']
     info.pop('NSBonjourServices', None)
@@ -193,6 +200,8 @@ def prepare(source):
     stream_overlay.apply(files, stock, edit)
     desktop_overlay.apply(files, edit)
     desktop_overlay.control(files, git, source, edit)
+    tablet_overlay.apply(files, edit)
+    network_overlay.apply(files, edit, git, source)
     desktop_overlay.assets(files, source)
     # The private preview reports reachability through its configured host.
     for name in (main, stream):
@@ -218,3 +227,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     prepare(args.source.resolve())
     print(f'Prepared {args.source.resolve() / PROJECT}')
+    # The next Actions step only launches and checks the simulator. Cold
+    # compiler and CoreSimulator setup belong in this preparation step.
+    if os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_JOB') == 'simulator':
+        subprocess.run(['bash', str(HERE / 'check-simulator.sh'), '--prepare'], cwd=ROOT, check=True)

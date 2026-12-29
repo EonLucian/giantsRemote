@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import JavaRemoteLocal 1.0
+import StreamingPreferences 1.0
 
 Rectangle {
     id: panel
@@ -12,6 +13,7 @@ Rectangle {
     required property int encoderKbps
     required property int transparency
     required property bool automatic
+    property string routeLabel: ""
     readonly property var stats: visible ? session.metrics : ({})
     readonly property bool cropped: video.sourceCrop.width !== video.frameSize.width ||
                                     video.sourceCrop.height !== video.frameSize.height
@@ -75,5 +77,18 @@ Rectangle {
                                    ? "按网络状况调整码率" : "单屏串流"
         }
         Metric { text: "FEC 修复 " + panel.stats.recovered + " 包" }
+        Metric {
+            objectName: "networkVideoPath"
+            visible: panel.session.frames.videoPath.length > 0
+            Layout.columnSpan: 3
+            text: panel.session.frames.videoPath + (StreamingPreferences.enableYUV444 &&
+                panel.session.frames.chroma === 420 ? "  ·  已回退" : "")
+        }
+        Metric {
+            objectName: "networkPath"
+            visible: panel.routeLabel.length > 0
+            Layout.columnSpan: 3
+            text: "线路  " + panel.routeLabel + (panel.stats.congested ? "  ·  优先保持操作流畅" : "")
+        }
     }
 }

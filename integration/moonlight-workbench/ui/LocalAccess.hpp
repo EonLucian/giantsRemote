@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #ifdef JRC_WORKBENCH_VERIFICATION
 #include <QSaveFile>
+QString verificationHostAddress();
 #endif
 #include <QCoreApplication>
 #include <QJsonDocument>
@@ -23,6 +24,7 @@ class LocalAccess : public QObject {
     Q_PROPERTY(QVariantMap state READ state NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap transferState READ transferState NOTIFY transferChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(QString networkPeer MEMBER networkPeer NOTIFY networkPeerChanged)
 public:
     explicit LocalAccess(QObject* parent = nullptr)
         : QObject(parent), transfers(process,[this] { emit transferChanged(); }) {
@@ -42,7 +44,9 @@ public:
             if (!shuttingDown && !waiting) request({{"command",QStringLiteral("status")}});
         });
         connect(this, &LocalAccess::stateChanged, this, [this] {
-            const int interval = values.value("starting").toBool() || values.value("syncing").toBool() ? 500 : 2000;
+            const bool waitingForLogin = !values.value("loggedIn").toBool() && values.value("networkAuto").toBool();
+            const int interval = values.value("starting").toBool() || values.value("syncing").toBool() ? 500
+                : waitingForLogin ? 1200 : !values.value("loggedIn").toBool() ? 8000 : 2000;
             if (statusPoll.interval() != interval) statusPoll.setInterval(interval);
         });
         replyDeadline.setSingleShot(true);
@@ -189,8 +193,10 @@ public:
             if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LOOPBACK")) {
                 QFile host(QDir(qEnvironmentVariable("JRC_WORKBENCH_VERIFY_DIR")).filePath("host.sha256"));
                 if (!host.open(QIODevice::ReadOnly)) return;
+                const bool embedded = qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WINDOWS_NET");
+                values.insert("embedded",embedded);
                 values.insert("accountDevices",QVariantList{QVariantMap{{"id","fixture"},{"name","Isolated loopback"},
-                    {"address","127.0.0.1"},{"port",54989},{"certificate",QString::fromLatin1(host.read(64))},{"online",true}}});
+                    {"address",verificationHostAddress()},{"port",54989},{"certificate",QString::fromLatin1(host.read(64))},{"online",true}}});
             }
             emit stateChanged(); emit changed();return;
         }
@@ -242,17 +248,18 @@ public:
             }
             if (command == QStringLiteral("pair-peer") && qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LOOPBACK")) {
                 const auto peer = values.value("accountDevices").toList().first().toMap();
-                if (arguments.value("address").toString()!="127.0.0.1" || peer.value("port").toInt()!=54989) return false;
+                const auto expected = verificationHostAddress();
+                if (arguments.value("address").toString()!=expected || peer.value("port").toInt()!=54989) return false;
                 const auto pin = arguments.value("pin").toString();
                 QSaveFile intent(QDir(qEnvironmentVariable("JRC_WORKBENCH_VERIFY_DIR")).filePath("pair.test"));
                 if (!intent.open(QIODevice::WriteOnly)) return false;
                 intent.write(QCryptographicHash::hash(IdentityManager::get()->getCertificate(),QCryptographicHash::Sha256).toHex());
                 intent.write(pin.toLatin1());
                 if (!intent.commit()) return false;
-                values.insert("readyPair",QVariantMap{{"address","127.0.0.1"},{"pin",pin},{"serverCertificate",peer.value("certificate")}});
+                values.insert("readyPair",QVariantMap{{"address",expected},{"pin",pin},{"serverCertificate",peer.value("certificate")}});
             } else if (command == QStringLiteral("pair-consumed")) values.remove("readyPair");
             else if(command==QStringLiteral("login")) {
-                values.insert("loggedIn",true);values.insert("username",arguments.value("username"));
+                values.insert("loggedIn",true);values.insert("username",QStringLiteral("Tailscale"));
                 values.insert("accountDevices",QVariantList{QVariantMap{{"id",QStringLiteral("33333333-3333-4333-8333-333333333333")},
                     {"name",QStringLiteral("工作室电脑")},{"address",QStringLiteral("100.64.0.23")},{"port",47989},{"online",false}}});
             } else if(command==QStringLiteral("account-remove")) {
@@ -299,6 +306,7 @@ public:
 #endif
 
 signals:
+    void networkPeerChanged();
     void stateChanged();
     void transferChanged();
     void transferBrowser(const QVariantMap& page);
@@ -310,6 +318,8 @@ private:
         // Bind file browsing to the same client identity we use for pairing.
         const auto fingerprint = QCryptographicHash::hash(IdentityManager::get()->getCertificate(), QCryptographicHash::Sha256).toHex();
         arguments.insert("controlClient", QString::fromLatin1(fingerprint));
+        if (arguments.value("command") == QStringLiteral("status") && !networkPeer.isEmpty())
+            arguments.insert("networkPeer",networkPeer);
         if (arguments.value("command") == QStringLiteral("pair-peer"))
             arguments.insert("certificate", QString::fromLatin1(fingerprint));
         if (refreshNetwork && arguments.value("command") == QStringLiteral("status")) {
@@ -370,6 +380,7 @@ private:
     QByteArray buffer;
     QVariantMap values;
     QString inFlight;
+    QString networkPeer;
     QVariantMap pending;
     bool interactiveBusy = false;
     bool waiting = false;

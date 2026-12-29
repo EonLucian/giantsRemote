@@ -56,7 +56,7 @@ final class VirtualDisplayPackage {
         Path path = selected.toAbsolutePath().normalize();
         if (path.toString().startsWith("\\\\") || !Files.isRegularFile(path, NOFOLLOW_LINKS)
                 || !path.toRealPath().equals(path) || Files.size(path) != ARCHIVE_BYTES) {
-            throw new IOException("请选择本机已审核的 MttVDD 26.12.3 x64 驱动 ZIP。");
+            throw new IOException("内置的 MttVDD 26.12.3 x64 驱动包缺失或无效；请重新安装完整应用。");
         }
         byte[] bytes;
         try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
@@ -156,12 +156,12 @@ final class VirtualDisplayPackage {
 
     // The driver-only package does not advertise a tablet mode by default.
     // Never write to a registry-supplied location or override an existing file.
-    static TabletSettings tabletSettings() throws IOException {
+    static TabletSettings tabletSettings(Win32DisplayTopology.Mode mode) throws IOException {
         int result=DriverRegistry.INSTANCE.RegGetValueW(Pointer.createConstant((long)(int)0x80000002),
                 new WString("SOFTWARE\\MikeTheTech\\VirtualDisplayDriver"), new WString("VDDPATH"),
                 0xffff, null, null, new IntByReference());
         if (result!=2 && result!=3) return null; // existing override, or cannot determine
-        return TabletSettings.create(Path.of("C:\\VirtualDisplayDriver"));
+        return TabletSettings.create(Path.of("C:\\VirtualDisplayDriver"),mode);
     }
 
     private interface DriverRegistry extends StdCallLibrary {
@@ -176,7 +176,7 @@ final class VirtualDisplayPackage {
         private Pointer lock;
         private boolean written;
 
-        private TabletSettings(Path directory,boolean createdDirectory) {
+        private TabletSettings(Path directory,boolean createdDirectory,Win32DisplayTopology.Mode mode) {
             this.directory=directory;
             this.createdDirectory=createdDirectory;
             file=directory.resolve("vdd_settings.xml");
@@ -188,18 +188,23 @@ final class VirtualDisplayPackage {
                     <gpu><friendlyname>default</friendlyname></gpu>
                     <global><g_refresh_rate>60</g_refresh_rate></global>
                     <resolutions>
-                        <resolution><width>1920</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
+                        <resolution><width>%d</width><height>%d</height><refresh_rate>60</refresh_rate></resolution>
                         <resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
                     </resolutions>
                 </vdd_settings>
-                """.formatted(java.util.UUID.randomUUID());
+                """.formatted(java.util.UUID.randomUUID(),mode.width(),mode.height());
         }
 
         static TabletSettings create(Path directory) throws IOException {
+            return create(directory,Win32DisplayTopology.Mode.TABLET_60);
+        }
+
+        static TabletSettings create(Path directory,Win32DisplayTopology.Mode mode) throws IOException {
+            if (!mode.supportedSuperScreen()) throw new IOException("超级屏尺寸超出支持范围。");
             boolean created=false;
             try { Files.createDirectory(directory); created=true; }
             catch (java.nio.file.FileAlreadyExistsException existing) { /* Respect an installed driver. */ }
-            var settings=new TabletSettings(directory,created);
+            var settings=new TabletSettings(directory,created,mode);
             try {
                 settings.lock=lockSource(directory,true);
                 if (!Files.exists(settings.file,NOFOLLOW_LINKS)) {

@@ -4,6 +4,7 @@
 #include "../JavaRemoteLink.h"
 #include "../JavaRemoteRecovery.h"
 #include "../JavaRemoteStreamRate.inc"
+#include "../JavaRemoteViewportRaster.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -121,7 +122,9 @@ int main(void) {
     assert(!JRTransportInterrupted(0) && !JRTransportInterrupted(-102) && !JRTransportInterrupted(-103));
     assert(!JRTransportInterrupted(-104) && !JRTransportInterrupted(401));
     assert(JRRecoveryDelay(0) == 1 && JRRecoveryDelay(1) == 3 && JRRecoveryDelay(2) == 6);
-    assert(!JRRecoveryDelay(3) && !JRRecoveryDelay(100));
+    assert(JRRecoveryDelay(3)==10 && JRRecoveryDelay(61)==10);
+    assert(!JRRecoveryDelay(62) && !JRRecoveryDelay(100));
+    assert(JRRecoveryInTime(1,600) && !JRRecoveryInTime(1,601) && !JRRecoveryInTime(2,1));
     puts("PASS iPad bounded foreground recovery, terminal error exclusions");
     JRStreamRate linked = JRInitialRate(true);
     JRObserveLink(&linked, 1, 1000, 10, 0, 10, 1);
@@ -140,6 +143,14 @@ int main(void) {
     assert(JRStartingKbps(720, 30, 1280, 720) == 5000);
     assert(JRStartingKbps(1080, 60, 1920, 1080) == 20000);
     assert(JRStartingKbps(1440, 60, 2560, 1440) == 40000);
+    assert(GRChromaBudget(40000,1)==80000 && GRChromaBudget(40000,0)==40000);
+    assert(GRChromaBudget(57000,1)==100000 && GRChromaBudget(20000,1)==40000);
+    assert(GRCanRequest444(2560,1440,60) && GRCanRequest444(1440,2560,60));
+    assert(!GRCanRequest444(5120,1440,60) && !GRCanRequest444(2560,1440,90));
+    assert(!GRCanRequest444(2560,2560,60) && !GRCanRequest444(0,0,60));
+    assert(GRSingleDisplay444(0,1,0) && GRSingleDisplay444(0,2,1));
+    assert(!GRSingleDisplay444(0,0,0) && !GRSingleDisplay444(0,2,0));
+    assert(!GRSingleDisplay444(1,2,0) && !GRSingleDisplay444(1,2,1));
     assert(JRStartingKbps(1440, 60, 5120, 1440) == 80000);
     assert(JRStartingKbps(1440, 120, 2560, 1440) == 57000);
     assert(JRStartingKbps(1440, 60, 4096, 1152) == 51200);
@@ -174,6 +185,32 @@ int main(void) {
     assert(rate.baseline==70 && rate.target==1000);
     for (int i=51; i<=65; ++i) JRSampleRate(&rate, i*3., ((uint32_t)i<<8)|10, 80, 26);
     assert(rate.target==200);
+    JRViewportRaster exact=JRViewportForSuperScreen(1024,768);
+    assert(exact.width==1920 && exact.height==1440);
+    JRViewportRaster modern=JRViewportForSuperScreen(1180,820);
+    assert(modern.width!=1920 && modern.height==1440);
+    assert(fabs((double)modern.width/modern.height-1180.0/820)<.001);
+    JRViewportRaster portrait=JRViewportForSuperScreen(820,1180);
+    assert(portrait.width==modern.height && portrait.height==modern.width);
+    assert(JRViewportForSuperScreen(100,1).width==0);
+
+    JRStreamRate jittery=JRInitialRate(true);
+    assert(JRRouteStart(40000,1000,200,true,true)==350);
+    assert(JRRouteStart(40000,270,200,true,true)==270);
+    assert(JRRouteStart(100000,1000,200,true,true)==200);
+    assert(JRRouteStart(40000,1000,200,false,true)==1000);
+    assert(JRRouteStart(40000,1000,200,true,false)==1000);
+    JRStreamRate rerouted=JRInitialRate(true);
+    for(int i=1;i<=35;i++)JRSampleRate(&rerouted,3*i,(uint32_t)i<<8,i<6?18:95+i%4,i<6?2:27);
+    assert(rerouted.target==1000 && JRLinkUnderPressure(&rerouted,105));
+    JRSampleRate(&rerouted,108,(36u<<8)|12,96,27);
+    for(int i=37;i<=50;i++)JRSampleRate(&rerouted,3*i,(uint32_t)i<<8,96,27);
+    assert(rerouted.target==650 && !rerouted.confirmedRoute);
+    jittery.target=650;
+    for (int i=1;i<=10;++i) JRSampleRate(&jittery,3*i,(uint32_t)i<<8,20,30);
+    assert(jittery.target==650); // zero loss is not a clean recovery during persistent jitter
+    for (int i=11;i<=15;++i) JRSampleRate(&jittery,3*i,(uint32_t)i<<8,20,2);
+    assert(jittery.target>650); // the same link can still recover after clean reports
     puts("PASS iPad presets, route change, persistent loss, manual mode, retry, cooldown and recovery");
     return 0;
 }

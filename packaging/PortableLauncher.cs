@@ -49,6 +49,13 @@ internal static class PortableLauncher
             try { CheckPayload(); return 0; }
             catch { return 1; }
         }
+        if (args.Length == 1 && args[0] == "--at-sign-in")
+        {
+            // Opt-in per-user startup should never steal focus from an existing session.
+            if (FindWindow("giantsRemote.Workbench.Tray.v1", null) != IntPtr.Zero) return 0;
+            try { OpenApplication(true); return 0; }
+            catch { return 1; }
+        }
         if (args.Length != 0) return 2;
         if (ShowExistingWorkbench()) return 0;
         Application.EnableVisualStyles();
@@ -68,7 +75,7 @@ internal static class PortableLauncher
                 ThreadPool.QueueUserWorkItem(delegate {
                     try
                     {
-                        OpenApplication();
+                        OpenApplication(false);
                         window.BeginInvoke(new Action(window.Close));
                     }
                     catch (Exception error)
@@ -93,7 +100,7 @@ internal static class PortableLauncher
         return 0;
     }
 
-    private static void OpenApplication()
+    private static void OpenApplication(bool atSignIn)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -106,6 +113,7 @@ internal static class PortableLauncher
                 // Allow a confirmed update to replace only the originally launched portable file.
                 string original = Application.ExecutablePath;
                 launch.EnvironmentVariables["GIANTSREMOTE_PORTABLE"] = original;
+                launch.EnvironmentVariables["GIANTSREMOTE_AT_SIGN_IN"] = atSignIn ? "1" : "0";
                 using (var stream = File.OpenRead(original))
                     launch.EnvironmentVariables["GIANTSREMOTE_ORIGINAL"] = Digest(stream);
                 Process.Start(launch);

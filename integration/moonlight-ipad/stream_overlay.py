@@ -50,7 +50,8 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
          '''#if TARGET_OS_TV
     _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];
 #else
-    _jrcWatchOnly = self.streamConfig.jrRecovering ? self.streamConfig.jrResumeWatchOnly :
+    _jrcWatchOnly = (self.streamConfig.jrRecovering || self.streamConfig.jrChangingDisplay) ?
+        self.streamConfig.jrResumeWatchOnly :
         [NSUserDefaults.standardUserDefaults boolForKey:@"JRWatchOnly"];
     _jrcPopEnabled = self.navigationController.interactivePopGestureRecognizer.enabled;
     self.navigationController.interactivePopGestureRecognizer.enabled = NO;
@@ -92,7 +93,7 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
          '''- (void)applicationWillResignActive:(NSNotification *)notification {
 #if !TARGET_OS_TV
     _jrcInactive = YES;
-    if (_jrcRecoveryClient || (self.streamConfig.jrRecovering && !_jrcReady && !_jrcEnded)) {
+    if (_jrcRecoveryAlert || (self.streamConfig.jrRecovering && !_jrcReady && !_jrcEnded)) {
         [self returnToMainFrame];
         return;
     }
@@ -419,6 +420,18 @@ def patch_live_renderer(files, edit):
     layout = source[start:end]
     link = source.index('    [_displayLink addToRunLoop:')
     pacing = source[source.index('    if (@available(', source.index('- (void)start\n')):link]
+    # Drain the retired display, but never touch a new stream's layer from a late stop.
+    edit(renderer, '    [_displayLink invalidate];', """    [_displayLink invalidate];
+    _displayLink = nil;
+    AVSampleBufferDisplayLayer *retired = displayLayer;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [retired flushAndRemoveImage];
+        [retired removeFromSuperlayer];
+    });""")
+    edit(renderer, '    CALayer *oldLayer = displayLayer;', """    AVSampleBufferDisplayLayer *oldLayer = displayLayer;
+    [oldLayer flushAndRemoveImage];""")
+    edit(renderer, '        LiCompleteVideoFrame(handle, DrSubmitDecodeUnit(du));',
+         '        @autoreleasepool { LiCompleteVideoFrame(handle, DrSubmitDecodeUnit(du)); }')
     edit(renderer, layout, '    [self jrcLayoutLayer];\n\n')
     edit(renderer, pacing, '    [self jrcUpdatePacing];\n')
     edit(renderer, 'forMode:NSDefaultRunLoopMode];', 'forMode:NSRunLoopCommonModes];')

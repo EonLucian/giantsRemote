@@ -17,6 +17,8 @@ class FrameSource : public QObject {
     Q_PROPERTY(bool available READ available NOTIFY changed)
     Q_PROPERTY(double receivedFps READ receivedFps NOTIFY changed)
     Q_PROPERTY(quint64 receivedFrames READ receivedFrames NOTIFY changed)
+    Q_PROPERTY(QString videoPath READ videoPath NOTIFY changed)
+    Q_PROPERTY(int chroma READ chroma NOTIFY changed)
 public:
     explicit FrameSource(QObject* parent=nullptr):QObject(parent){
         timer.setTimerType(Qt::PreciseTimer);
@@ -26,6 +28,16 @@ public:
         connect(&pacing,&QTimer::timeout,this,&FrameSource::pull);
     }
     bool available()const{return bool(frame);}
+    int chroma()const{return frame ? frame->layout().chroma : 0;}
+    QString videoPath()const{
+        if(!frame)return {};
+        const auto& v=frame->layout();
+        const QString sampling=v.chroma==444?QStringLiteral("4:4:4"):
+            v.chroma==422?QStringLiteral("4:2:2"):v.chroma==420?QStringLiteral("4:2:0"):QString();
+        const QString path=frame->store->gpu()?QStringLiteral("GPU 共享纹理"):
+            v.hardware?QStringLiteral("硬解 · 内存传输"):QStringLiteral("内存传输");
+        return sampling.isEmpty()?path:QStringLiteral("%1  %2 bit  ·  %3").arg(sampling).arg(v.depth).arg(path);
+    }
     std::shared_ptr<FrameStore::Lease> textureFrame()const {
         return frame && frame->store->gpu() ? frame : nullptr;
     }
@@ -137,9 +149,10 @@ private:
             pacing.stop();
             timing.displayed(clock.nsecsElapsed()/1000);
             if(!frames)sample.restart();
+            const bool newLayout=!frame || frame->store!=latest->store;
             frame=std::move(latest);++frames;++sampleFrames;
             emit frameReady();
-            if(frames==1)emit changed();
+            if(newLayout)emit changed();
         }
         if(sample.elapsed()>=1000){
             fps=sampleFrames*1000.0/sample.restart();sampleFrames=0;emit changed();

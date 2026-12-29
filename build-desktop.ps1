@@ -146,6 +146,8 @@ try {
     Invoke-JdkTool $jpackage @('--type', 'app-image', '--name', 'giantsRemote', '--dest', $packageOut,
         '--input', $inputDir, '--main-jar', $mainJarName, '--main-class', 'localremote.DesktopLauncher',
         '--runtime-image', $runtime, '--java-options', '-Dfile.encoding=UTF-8',
+        '--java-options', '-Xms12m', '--java-options', '-XX:MaxHeapFreeRatio=35',
+        '--java-options', '-XX:MinHeapFreeRatio=15', '--java-options', '-XX:ActiveProcessorCount=4',
         '--icon', (Join-Path $root 'packaging\assets\JavaRemote.ico'))
 
     $image = Join-Path $packageOut 'giantsRemote'

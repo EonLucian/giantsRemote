@@ -187,7 +187,7 @@ final class SunshineManagedDialog extends JDialog {
             details.setEditable(false);
             if (report.driver() == VirtualDisplayPackage.State.MISSING
                     && report.device() == VirtualDisplayStatus.State.MISSING && canPrepareVirtualDisplay()) {
-                Object[] actions = {"导入超级屏驱动…", "关闭"};
+                Object[] actions = {"准备内置超级屏驱动…", "关闭"};
                 if (JOptionPane.showOptionDialog(this, details, "活动显示器", JOptionPane.DEFAULT_OPTION,
                         JOptionPane.INFORMATION_MESSAGE, null, actions, actions[1]) == 0) importVirtualDriver();
             } else {
@@ -206,23 +206,12 @@ final class SunshineManagedDialog extends JDialog {
 
     private void importVirtualDriver() {
         if (!canPrepareVirtualDisplay()) return;
-        var chooser = new JFileChooser();
-        chooser.setDialogTitle("选择 MttVDD 26.12.3 x64 驱动 ZIP");
-        chooser.setFileFilter(new FileNameExtensionFilter("驱动 ZIP", "zip"));
-        chooser.setAcceptAllFileFilterUsed(false);
-        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
-        Path archive = chooser.getSelectedFile().toPath().toAbsolutePath().normalize();
-        prepare("正在核对超级屏驱动包…","无法核对驱动包",() -> {
-            VirtualDisplayPackage.reviewedArchive(archive);
-            return archive;
-        }, reviewed -> {
-            if (!canPrepareVirtualDisplay() || JOptionPane.showConfirmDialog(this,
-                    "Windows 将请求管理员权限，把已审核的 MttVDD 26.12.3.103 加入驱动仓库。\n导入结束后可以单独创建超级屏。",
-                    "导入超级屏驱动", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE) != JOptionPane.OK_OPTION) return;
-            prepare("正在导入超级屏驱动…", "驱动导入失败", () -> VirtualDisplayBroker.importDriver(reviewed),
-                    inf -> JOptionPane.showMessageDialog(this, "Windows 驱动仓库已核对 MttVDD（" + inf + "）。",
-                            "超级屏驱动已就绪", JOptionPane.INFORMATION_MESSAGE));
-        });
+        if (JOptionPane.showConfirmDialog(this,
+                "将校验内置驱动，必要时由 Windows 请求管理员权限。不会立即创建显示器。",
+                "准备超级屏驱动", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE) != JOptionPane.OK_OPTION) return;
+        prepare("正在核验内置驱动…", "驱动准备失败", VirtualDisplayBroker::importBundledDriver,
+                inf -> JOptionPane.showMessageDialog(this, "Windows 驱动仓库已核对 MttVDD（" + inf + "）。",
+                        "超级屏驱动已就绪", JOptionPane.INFORMATION_MESSAGE));
     }
 
     private void refreshNetwork() {
@@ -406,10 +395,7 @@ final class SunshineManagedDialog extends JDialog {
         if(backend.status().managedProcessAlive())return;
         prepare("正在核对超级屏驱动…", "无法核对超级屏驱动", VirtualDisplayPackage::detect, state -> {
             if (state == VirtualDisplayPackage.State.MISSING) {
-                if (JOptionPane.showConfirmDialog(this, "请先选择已审核的 MttVDD 26.12.3 x64 驱动 ZIP。",
-                        "导入超级屏驱动", JOptionPane.OK_CANCEL_OPTION, JOptionPane.INFORMATION_MESSAGE) == JOptionPane.OK_OPTION) {
-                    importVirtualDriver();
-                }
+                importVirtualDriver();
             } else if (state == VirtualDisplayPackage.State.REVIEWED) {
                 createVirtualScreen(current);
             } else {

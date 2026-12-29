@@ -67,8 +67,22 @@ final class Win32DisplayTopology {
             return switch (preset) {
                 case "wide" -> QHD_60;
                 case "tablet" -> TABLET_60;
-                default -> throw new IOException("未知的超级屏模式。");
+                default -> viewportMode(preset);
             };
+        }
+
+        private static Mode viewportMode(String preset) throws IOException {
+            if (!preset.matches("fit-[0-9]{3,4}x[0-9]{3,4}")) throw new IOException("未知的超级屏模式。");
+            String[] size=preset.substring(4).split("x");
+            var mode=new Mode(Integer.parseInt(size[0]),Integer.parseInt(size[1]),60);
+            if (!mode.supportedSuperScreen()) throw new IOException("超级屏尺寸超出支持范围。");
+            return mode;
+        }
+
+        boolean supportedSuperScreen() {
+            int longer=Math.max(width,height), shorter=Math.min(width,height);
+            return hz==60 && shorter>=720 && shorter<=1440 && longer<=2560
+                    && longer<=2*shorter && (width&1)==0 && (height&1)==0;
         }
 
         boolean matches(Output output) {

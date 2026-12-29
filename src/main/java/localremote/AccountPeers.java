@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 final class AccountPeers implements AutoCloseable {
     record PairIntent(String address,String certificate,String pin,long expires,String deviceId,String name) {}
     private final UserAccount account;
+    private final TailChannels channels;
     private final AccountPeerProtocol protocol;
     // Independent workers and replay window keep bulk traffic out of pairing and discovery.
     private final AccountPeerProtocol fileProtocol;
@@ -35,6 +36,8 @@ final class AccountPeers implements AutoCloseable {
         fileIdentity.accept(target,proof);
     }
     private volatile String controlClient="";
+    private volatile Map<String,String> currentPaths=Map.of();
+    void paths(Map<String,String> value){ currentPaths=Map.copyOf(value); }
     void controlClient(String fingerprint){
         controlClient=fingerprint!=null&&fingerprint.matches("[a-f0-9]{64}")?fingerprint:"";
     }
@@ -117,7 +120,9 @@ final class AccountPeers implements AutoCloseable {
         // fingerprint. Never cache online, approval or revocation decisions.
         var identity=lastIdentity;
         if(identity==null || !identity.fingerprint().equals(sender.certificate())){
-            var id=java.util.HexFormat.of().formatHex(account.sign("ipad-device-v1",
+            var id=account.systemLogin()
+                    ?UserAccount.hexHash((account.name()+"\n"+sender.certificate()).getBytes(StandardCharsets.UTF_8)).substring(0,32)
+                    :java.util.HexFormat.of().formatHex(account.sign("ipad-device-v1",
                     sender.certificate().getBytes(StandardCharsets.US_ASCII)),0,16);
             identity=new TabletIdentity(sender.certificate(),id);
             lastIdentity=identity;
@@ -128,7 +133,8 @@ final class AccountPeers implements AutoCloseable {
     private volatile ScreenRequest screenRequest;
     void screenRequest(ScreenRequest handler){screenRequest=handler;}
 
-    record ScreenAccess(AccountPeers owner, AccountDevices.Device tablet){
+    record ScreenAccess(AccountPeers owner, AccountDevices.Device tablet,String mode){
+        ScreenAccess(AccountPeers owner, AccountDevices.Device tablet) { this(owner,tablet,"tablet"); }
         void check()throws IOException{
             var current=owner.devices.fileSource(tablet.address(),tablet.id(),owner.clock.millis());
             if(owner.closed||!current.sameEndpoint(tablet)||!owner.pairedTablet(current)||
@@ -144,7 +150,14 @@ final class AccountPeers implements AutoCloseable {
         var access=new ScreenAccess(this,tablet);
         access.check();
         fileIdentity.checkScreen(tablet,request);
-        return handler.open(access);
+        Object requested=request.get("viewportMode");
+        String mode="tablet";
+        if (requested!=null) {
+            if (!(requested instanceof String value) || !value.startsWith("fit-")) throw new IOException("无效的 iPad 显示尺寸。");
+            Win32DisplayTopology.Mode.superScreen(value);
+            mode=value;
+        }
+        return handler.open(new ScreenAccess(this,tablet,mode));
     }
 
     private boolean pairedTablet(AccountDevices.Device sender){
@@ -192,10 +205,25 @@ final class AccountPeers implements AutoCloseable {
         return new AccountPeers(account,devices,self,java.time.Clock.systemUTC(),null,
                 address->new InetSocketAddress(address,AccountPeerProtocol.PORT),InetAddress::getHostAddress);
     }
+    static AccountPeers embedded(UserAccount account,AccountDevices devices,AccountDevices.Device self,
+                                 TailChannels channels)throws IOException{
+        return new AccountPeers(account,devices,self,java.time.Clock.systemUTC(),
+                new InetSocketAddress("127.0.0.1",0),unused->null,InetAddress::getHostAddress,channels);
+    }
+    String bindAddress(){return channels==null?self.address():"127.0.0.1";}
+    String nativeAddress(String peer){return channels==null?peer:EmbeddedNetwork.alias(peer);}
+    int mediaPort(){return self.host()?self.port():0;}
     // Injectable sockets keep integration tests on isolated loopback ports. Product uses the Tailscale-only constructor above.
     AccountPeers(UserAccount account,AccountDevices devices,AccountDevices.Device self,java.time.Clock clock,
                  InetSocketAddress bind,java.util.function.Function<String,InetSocketAddress> routes,
                  java.util.function.Function<InetAddress,String> sources)throws IOException{
+        this(account,devices,self,clock,bind,routes,sources,null);
+    }
+    private AccountPeers(UserAccount account,AccountDevices devices,AccountDevices.Device self,java.time.Clock clock,
+                 InetSocketAddress bind,java.util.function.Function<String,InetSocketAddress> routes,
+                 java.util.function.Function<InetAddress,String> sources,TailChannels channels)throws IOException{
+        if(account.systemLogin()!=(channels!=null))throw new IOException("内置网络未验证。");
+        this.channels=channels;
         if(!AccountDevices.tailscale(self.address()))throw new IOException("需要可用的本机 Tailscale 地址。");
         this.account=account;this.protocol=new AccountPeerProtocol(account,clock);this.devices=devices;this.self=self;
         this.fileProtocol=new AccountPeerProtocol(account,clock);
@@ -215,10 +243,18 @@ final class AccountPeers implements AutoCloseable {
     }
     private volatile DeviceUpdates updates;
     void updateChannel(DeviceUpdates channel){updates=channel;}
-    String updateBlock(String address,String digest,long pos)throws IOException {
+    private void requireUpdateSource(String address)throws IOException {
         var known=devices.byAddress(address);
         if(closed||known==null||!AccountDevices.tailscale(address)||!devices.authenticated(known.id(),address,clock.millis()))
             throw new IOException("发布设备不在线。");
+    }
+    byte[] binaryUpdateBlock(String address,String digest,long pos)throws IOException {
+        requireUpdateSource(address);
+        var data=Map.of("digest",digest,"offset",pos,"format","gear-v1");
+        return exchangeBytes(address,"update",Json.stringify(data).getBytes(StandardCharsets.UTF_8),null,12000);
+    }
+    String updateBlock(String address,String digest,long pos)throws IOException {
+        requireUpdateSource(address);
         var data=Map.of("digest",digest,"offset",pos);
         var reply=exchange(address,"update",Json.stringify(data).getBytes(StandardCharsets.UTF_8),null,12000);
         if(!(reply.get("block") instanceof String block))throw new IOException("更新包不可用。");
@@ -485,11 +521,17 @@ final class AccountPeers implements AutoCloseable {
         return action.equals("hello")?null:acceptData(data,address,restore);
     }
     private Map<String,Object> exchange(String address,String action,byte[] body,String correctedTime,int timeout)throws IOException{
+        byte[] bytes=exchangeBytes(address,action,body,correctedTime,timeout);
+        try {return Json.object(new String(bytes,StandardCharsets.UTF_8));}
+        catch(IllegalArgumentException invalid){throw new IOException("对方设备返回无效信息。");}
+    }
+    private byte[] exchangeBytes(String address,String action,byte[] body,String correctedTime,int timeout)throws IOException{
         boolean file=action.equals("file");
-        var protocol=file?fileProtocol:this.protocol;
+        var channel=channels==null?null:channels.send(address);
+        var protocol=channel!=null?channel.forAction(file):file?fileProtocol:this.protocol;
         var request=correctedTime==null?protocol.request(address,action,body):protocol.request(address,action,body,correctedTime);
         var endpoint=routes.apply(address);
-        var connection=(HttpURLConnection)new URL("http://"+endpoint.getHostString()+":"+endpoint.getPort()+"/v1/"+action).openConnection(Proxy.NO_PROXY);
+        var connection=channels!=null?channels.connection(address,action):(HttpURLConnection)new URL("http://"+endpoint.getHostString()+":"+endpoint.getPort()+"/v1/"+action).openConnection(Proxy.NO_PROXY);
         connection.setConnectTimeout(file?4000:1300);connection.setReadTimeout(timeout);connection.setInstanceFollowRedirects(false);
         connection.setRequestMethod("POST");connection.setDoOutput(true);connection.setFixedLengthStreamingMode(body.length);
         connection.setRequestProperty("Content-Type",file?"application/octet-stream":"application/json");connection.setRequestProperty("X-JRC-Account",account.id());
@@ -503,23 +545,23 @@ final class AccountPeers implements AutoCloseable {
                 if(!protocol.verifiesClock(address,action,request,time,connection.getHeaderField("X-JRC-Proof")))
                     throw new IOException("对方设备的时间校验未通过，请更新两端应用。");
                 connection.disconnect();
-                return exchange(address,action,body,time,timeout);
+                return exchangeBytes(address,action,body,time,timeout);
             }
             if(file&&(status==408||status==429||status==502||status==503||status==504))throw new FileUnavailable();
+            if(status==403 && channels!=null)channels.forget(address,channel);
             if(file&&status==403)throw new FilePairRequired();
             if(file&&(status==404||status==405))throw new FileVersionException();
-            if(status==403)throw new IOException("对方应用已响应，但账号验证未通过。请确认两端使用相同账号和密码，并更新至同一版本。");
+            if(status==403)throw new IOException("账号验证未通过。请确认两端使用同一 Tailscale 用户，并更新到兼容版本。");
             if(status==404||status==405)throw new IOException("对方应用版本不兼容，请更新两端 giantsRemote。");
             if(status==409)throw new IOException("两端时间校验未完成，请稍后重试。");
             if(status==429||status==503)throw new IOException("对方设备正在准备连接，请稍后重试。");
             if(status!=200)throw new IOException("对方设备返回连接错误（HTTP "+status+"）。请检查对方应用状态。");
             byte[] response;try(var input=connection.getInputStream()){response=input.readNBytes(AccountPeerProtocol.replyLimit(action)+1);}
             if(!protocol.verifiesResponse(address,action,request,response,connection.getHeaderField("X-JRC-Proof")))throw new IOException("对方设备身份未通过验证。");
-            var data=Json.object(new String(response,StandardCharsets.UTF_8));
             // A folder may contain thousands of small files. The fully drained response
             // lets HttpURLConnection reuse the Tailscale connection for the next block.
             reuse=file||action.equals("update");
-            return data;
+            return response;
         }catch(java.net.SocketTimeoutException unavailable){
             if(file)throw new FileUnavailable();
             throw new IOException("连接超时。请确认对方已打开 giantsRemote，且 Tailscale 网络和防火墙允许连接。",unavailable);
@@ -542,18 +584,23 @@ final class AccountPeers implements AutoCloseable {
                     device.seen(),false,device.revision(),false,false);
         boolean accepted=devices.direct(device,now,restore,data.get("fileInbox"),tablet,data.get("tabletShare"));
         var channel=updates;
-        if(accepted && channel!=null)channel.observe(address,data.get("windowsRelease"));
+        if(accepted && channel!=null)channel.observe(address,data.get("windowsRelease"),Long.valueOf(1).equals(data.get("windowsDelta")));
         if(accepted)fileIdentity.received(device,data.get("fileChallenge"));
         if(restore&&accepted)devices.save();else devices.saveIfDue();
         return accepted?device:null;
     }
     private void handle(HttpExchange exchange)throws IOException{
         boolean file="/v1/file".equals(exchange.getRequestURI().getPath());
-        var protocol=file?fileProtocol:this.protocol;
-        var deadline=deadlines.schedule(exchange::close,file?125:5,TimeUnit.SECONDS);
+        boolean update="/v1/update".equals(exchange.getRequestURI().getPath());
+        var deadline=deadlines.schedule(exchange::close,file?125:update?12:5,TimeUnit.SECONDS);
         try(exchange){
             String action=exchange.getRequestURI().getPath().replaceFirst("^/v1/","");
-            String source=sources.apply(exchange.getRemoteAddress().getAddress());
+            String source;
+            try{source=channels==null?sources.apply(exchange.getRemoteAddress().getAddress()):channels.source(exchange);}
+            catch(IOException denied){exchange.sendResponseHeaders(403,-1);return;}
+            if(channels!=null&&!closed&&action.equals("tail-login")&&exchange.getRequestMethod().equals("POST")&&
+                    exchange.getRequestURI().getRawQuery()==null){channels.login(exchange,source);return;}
+            var protocol=channels==null?(file?fileProtocol:this.protocol):channels.receive(source).forAction(file);
             if(closed||!AccountDevices.tailscale(source)||!exchange.getRequestMethod().equals("POST")
                     ||!action.matches("hello|sync|pair|file|update|screen")||exchange.getRequestURI().getRawQuery()!=null){exchange.sendResponseHeaders(403,-1);return;}
             byte[] body=exchange.getRequestBody().readNBytes(AccountPeerProtocol.limit(action)+1);
@@ -585,7 +632,15 @@ final class AccountPeers implements AutoCloseable {
                 if(channel==null||device==null||!devices.authenticated(device.id(),source,clock.millis())){
                     exchange.sendResponseHeaders(403,-1);return;
                 }
-                response=channel.chunk(Json.object(new String(body,StandardCharsets.UTF_8)));
+                var query=Json.object(new String(body,StandardCharsets.UTF_8));
+                if("gear-v1".equals(query.get("format"))){
+                    byte[] bytes;
+                    try {bytes=channel.binaryBlock(query);}
+                    catch(IOException unavailable){exchange.sendResponseHeaders(404,-1);return;}
+                    sendReply(exchange,protocol,action,request,bytes,"application/octet-stream");
+                    return;
+                }
+                response=channel.chunk(query);
             }else if(file){
                 try {response=receiveFile(source,body);}
                 catch(FileControlProof.Pending stale){
@@ -615,18 +670,25 @@ final class AccountPeers implements AutoCloseable {
                     intents.put(source+"/"+cert,new PairIntent(source,cert,pin,clock.millis()+25_000,from.id(),from.name()));
                 }
                 response=payload();
+                // Never gossip a route. Report only this requester's own live path in its signed reply.
+                String path=currentPaths.getOrDefault(source,"");
+                if(from!=null && !path.isEmpty())response.put("networkPath",path);
                 if(from!=null && receiving() && self.files()){
                     response.put("fileChallenge",fileIdentity.challenge(from));
                     if(from.files() && !fileIdentity.learned(from))queueSync(from.address());
                 }
             }
             byte[] reply=Json.stringify(response).getBytes(StandardCharsets.UTF_8);
-            if(reply.length>AccountPeerProtocol.replyLimit(action)){exchange.sendResponseHeaders(503,-1);return;}
-            exchange.getResponseHeaders().set("Content-Type","application/json");exchange.getResponseHeaders().set("Cache-Control","no-store");
-            exchange.getResponseHeaders().set("X-JRC-Proof",protocol.responseProof(self.address(),action,request,reply));
-            exchange.sendResponseHeaders(200,reply.length);exchange.getResponseBody().write(reply);
+            sendReply(exchange,protocol,action,request,reply,"application/json");
         }catch(IllegalArgumentException|NullPointerException invalid){/* No request bodies, keys, or private names in logs. */}
         finally{deadline.cancel(false);}
     }
-    @Override public void close(){closed=true;if(server!=null)server.stop(0);candidatesPool.shutdownNow();scan.shutdownNow();inFlight.clear();requests.shutdownNow();fileRequests.shutdownNow();deadlines.shutdownNow();intents.clear();try{devices.save();}catch(IOException ignored){}}
+    private void sendReply(HttpExchange exchange,AccountPeerProtocol protocol,String action,
+                           AccountPeerProtocol.Request request,byte[] reply,String type)throws IOException {
+        if(reply.length>AccountPeerProtocol.replyLimit(action)){exchange.sendResponseHeaders(503,-1);return;}
+        exchange.getResponseHeaders().set("Content-Type",type);exchange.getResponseHeaders().set("Cache-Control","no-store");
+        exchange.getResponseHeaders().set("X-JRC-Proof",protocol.responseProof(self.address(),action,request,reply));
+        exchange.sendResponseHeaders(200,reply.length);exchange.getResponseBody().write(reply);
+    }
+    @Override public void close(){closed=true;if(channels!=null)channels.close();if(server!=null)server.stop(0);candidatesPool.shutdownNow();scan.shutdownNow();inFlight.clear();requests.shutdownNow();fileRequests.shutdownNow();deadlines.shutdownNow();intents.clear();try{devices.save();}catch(IOException ignored){}}
 }

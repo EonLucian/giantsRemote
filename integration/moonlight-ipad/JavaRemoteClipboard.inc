@@ -189,7 +189,9 @@
     if (_jrcRemoteCopy && local == _jrcRemoteCopyLocal) return NO;
     _jrcRemoteCopy = NO;
     if (local == _jrcKnownLocal && !_jrcPasteBlocked) return NO;
-    if ([board containsPasteboardTypes:@[JRClipOrigin]]) return NO;
+    // File URLs use the explicit transfer surface, not text/image sync.
+    // A file copied on iPad must not swallow paste of a selection on Windows.
+    if ([board containsPasteboardTypes:@[JRClipOrigin, @"public.file-url"]]) return NO;
     _jrcPasteUntil = CACurrentMediaTime() + 30;
     _jrcPasteLocal = local;
     // Retry a failed local upload on explicit paste, never paste unrelated

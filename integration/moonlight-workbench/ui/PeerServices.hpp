@@ -151,7 +151,7 @@ public:
 #ifdef Q_OS_WIN
         if (active && controlling && enabled && (bundle || awaitingGrant)) {
             revision = GetClipboardSequenceNumber();
-            const auto decision = pasteGuard.request(revision);
+            const auto decision = pasteGuard.request(revision, IsClipboardFormatAvailable(CF_HDROP) != 0);
             if (decision == PasteGuard::Action::Wait) {
                 localCopy.start(0);
                 pasteDeadline.start();

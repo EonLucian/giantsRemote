@@ -3,6 +3,9 @@
 #include <QIcon>
 #include <QImage>
 #include <QTimer>
+#include <QDir>
+#include <QFileInfo>
+#include <QSettings>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -186,6 +189,69 @@ struct WorkbenchTray::Native {
 
 WorkbenchTray::WorkbenchTray(QObject* parent) : QObject(parent) {}
 WorkbenchTray::~WorkbenchTray() = default;
+
+void WorkbenchTray::refreshSignIn() { signInSettings(-1); }
+void WorkbenchTray::setStartAtSignIn(bool enabled) { signInSettings(enabled?1:0); }
+
+void WorkbenchTray::signInSettings(int desired) {
+#ifdef Q_OS_WIN
+    // The destination can only be the original single-file launcher. A runtime
+    // extraction, peer request or remotely supplied address cannot set a path.
+    const QString key=QStringLiteral("giantsRemote");
+#ifdef JRC_WORKBENCH_VERIFICATION
+    const QString sandbox=qEnvironmentVariable("JRC_WORKBENCH_VERIFY_DIR");
+    if(sandbox.isEmpty() || !QFileInfo(sandbox).isAbsolute())return;
+    const QString path=QCoreApplication::applicationFilePath();
+    QSettings prefs(QDir(sandbox).filePath("sign-in-fixture.ini"),QSettings::IniFormat);
+#else
+    const QString path=qEnvironmentVariable("GIANTSREMOTE_PORTABLE");
+    QSettings prefs(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                    QSettings::NativeFormat);
+#endif
+    prefs.setFallbacksEnabled(false);
+    const QFileInfo info(path);
+    const QString nativeFile=QDir::toNativeSeparators(info.absoluteFilePath());
+    const QString command=QStringLiteral("\"%1\" --at-sign-in").arg(nativeFile);
+    const bool valid=!path.isEmpty() && info.isAbsolute() && info.isFile() && !info.isSymLink() &&
+        nativeFile.size()>3 && nativeFile.at(1)==':' && !nativeFile.contains('"') &&
+        !nativeFile.contains('\r') && !nativeFile.contains('\n') && command.size()<=259 &&
+        info.suffix().compare(QStringLiteral("exe"),Qt::CaseInsensitive)==0 &&
+        QDir::fromNativeSeparators(info.absoluteFilePath()).compare(info.canonicalFilePath(),Qt::CaseInsensitive)==0
+#ifndef JRC_WORKBENCH_VERIFICATION
+        && qEnvironmentVariable("GIANTSREMOTE_ORIGINAL").size()==64
+#endif
+        ;
+    const auto before=prefs.value(key);
+    const bool ours=valid && before.toString().compare(command,Qt::CaseInsensitive)==0;
+    // Never take over or delete another application's entry, even when the
+    // portable file was moved after it had been explicitly registered.
+    const bool conflict=before.isValid() && !ours;
+    canRegister=valid && !conflict && prefs.status()==QSettings::NoError;
+    if(canRegister && desired>=0 && ours!=(desired!=0)){
+        if(desired)prefs.setValue(key,command);
+        else prefs.remove(key);
+        prefs.sync();
+    }
+    registered=valid && prefs.value(key).toString().compare(command,Qt::CaseInsensitive)==0;
+    const bool failed=prefs.status()!=QSettings::NoError || (desired>=0 && registered!=(desired!=0));
+    logonNote=!valid?QStringLiteral("请从本地磁盘打开单文件版，再设置登录启动。"):
+        conflict?QStringLiteral("已有其他启动路径。请先从原路径关闭登录启动。"):
+        failed?QStringLiteral("未能更改启动设置，请检查当前 Windows 用户的权限。"):
+        registered?QStringLiteral("登录 Windows 后启动到托盘。请保留当前程序位置。"):
+        QStringLiteral("仅对当前 Windows 用户生效。退出账号后仍需重新登录工作台。");
+    emit signInChanged();
+#else
+    Q_UNUSED(desired);
+#endif
+}
+
+void WorkbenchTray::finishInitialLogin(bool signedIn) {
+    if(initialLoginChecked)return;
+    initialLoginChecked=true;
+    if(!signedIn || qEnvironmentVariable("GIANTSREMOTE_AT_SIGN_IN")!=QStringLiteral("1"))return;
+    refreshSignIn();
+    if(registered && mainWindow && mainWindow->isVisible())hideToTray();
+}
 
 void WorkbenchTray::attach(QWindow* window) {
     if (!window || native) return;

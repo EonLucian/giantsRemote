@@ -13,6 +13,7 @@ Window {
     required property TransferWindow transferWindow
     required property string peerId
     required property string peerAddress
+    property string routeLabel: ""
     required property WorkbenchTheme theme
     required property DisplayGroup group
     required property RemoteWorkspace workspace
@@ -409,6 +410,7 @@ Window {
             }
         }
         NetworkOverlay {
+            routeLabel: viewer.routeLabel
             visible: (viewer.detailedNetwork || center.previewNetwork) && screenViewport.visible && viewer.session.frames.available
             anchors.right: screenViewport.right
             anchors.bottom: screenViewport.bottom

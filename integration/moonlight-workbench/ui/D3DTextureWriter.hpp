@@ -1,6 +1,6 @@
 #pragma once
 
-// Worker side. NV12 -> RGBA is a hardware video processor blit. Only the
+// Worker side. SDR YUV -> RGBA is a hardware video processor blit. Only the
 // descriptor, slot number and a frame-ready signal cross the CPU boundary.
 #ifdef Q_OS_WIN
 #include "FrameStore.hpp"
@@ -30,8 +30,16 @@ class TextureWriter {
         ~DeviceLock(){context->unlock(context->lock_ctx);}
     };
 public:
+    static DXGI_FORMAT inputFormat(AVPixelFormat format){
+        switch(format){
+        case AV_PIX_FMT_NV12:return DXGI_FORMAT_NV12;
+        case AV_PIX_FMT_VUYX:case AV_PIX_FMT_VUYA:return DXGI_FORMAT_AYUV;
+        case AV_PIX_FMT_XV30LE:return DXGI_FORMAT_Y410;
+        default:return DXGI_FORMAT_UNKNOWN;
+        }
+    }
     static bool supported(const AVFrame* frame,const AVHWFramesContext* hw){
-        if(!hw||!hw->device_ctx||hw->format!=AV_PIX_FMT_D3D11||hw->sw_format!=AV_PIX_FMT_NV12||
+        if(!hw||!hw->device_ctx||hw->format!=AV_PIX_FMT_D3D11||inputFormat(hw->sw_format)==DXGI_FORMAT_UNKNOWN||
            !frame->data[0]||frame->width<2||frame->height<2||frame->width>8192||frame->height>8192||
            (frame->width&1)||(frame->height&1)||frame->width*frame->height>8294400||
            frame->crop_left>=size_t(frame->width)||frame->crop_right>=size_t(frame->width)-frame->crop_left||
@@ -50,7 +58,8 @@ public:
                shape.left==int(frame->crop_left) && shape.top==int(frame->crop_top) &&
                shape.visibleWidth==frame->width-int(frame->crop_left+frame->crop_right) &&
                shape.visibleHeight==frame->height-int(frame->crop_top+frame->crop_bottom) &&
-               shape.colorSpace==frame->colorspace && shape.colorRange==frame->color_range;
+               shape.colorSpace==frame->colorspace && shape.colorRange==frame->color_range &&
+               shape.colorTransfer==frame->color_trc;
     }
 
     bool open(const AVFrame* frame, const AVHWFramesContext* hw, WorkbenchChannel& channel){
@@ -60,7 +69,7 @@ public:
         auto* texture=reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
         D3D11_TEXTURE2D_DESC src{};
         texture->GetDesc(&src);
-        if(src.Format!=DXGI_FORMAT_NV12||src.Width<UINT(frame->width)||src.Height<UINT(frame->height)||
+        if(src.Format!=inputFormat(hw->sw_format)||src.Width<UINT(frame->width)||src.Height<UINT(frame->height)||
            src.MipLevels!=1||src.ArraySize>256)return false;
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc{};
         desc.InputFrameFormat=D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
@@ -70,7 +79,7 @@ public:
         desc.Usage=D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
         UINT flags=0;
         if(FAILED(d->video_device->CreateVideoProcessorEnumerator(&desc,&enumerator)) ||
-           FAILED(enumerator->CheckVideoProcessorFormat(DXGI_FORMAT_NV12,&flags)) ||
+           FAILED(enumerator->CheckVideoProcessorFormat(src.Format,&flags)) ||
            !(flags&D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT) ||
            FAILED(enumerator->CheckVideoProcessorFormat(DXGI_FORMAT_R8G8B8A8_UNORM,&flags)) ||
            !(flags&D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT) ||
@@ -82,28 +91,23 @@ public:
         shape.visibleWidth=frame->width-int(frame->crop_left+frame->crop_right);
         shape.visibleHeight=frame->height-int(frame->crop_top+frame->crop_bottom);
         shape.colorSpace=frame->colorspace;shape.colorRange=frame->color_range;
+        shape.colorTransfer=frame->color_trc;
+        shape.hardware=1;
+        shape.chroma=src.Format==DXGI_FORMAT_NV12?420:444;
+        shape.depth=src.Format==DXGI_FORMAT_Y410?10:8;
         generation=FrameStore::nextGeneration();
         store=FrameStore::create(FrameStore::name(channel.key(),generation),shape,0);
         if(!store)return false;
-        D3D11_TEXTURE2D_DESC surface{};
+        surface={};
         surface.Width=desc.OutputWidth;surface.Height=desc.OutputHeight;
         surface.MipLevels=surface.ArraySize=surface.SampleDesc.Count=1;
         surface.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         surface.Usage=D3D11_USAGE_DEFAULT;
         surface.BindFlags=D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         surface.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
-        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC output{};
-        output.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
-        for(int index=0;index<FrameStore::TextureCount;++index){
-            auto& slot=surfaces[index];
-            ComPtr<IDXGIResource1> sharing;
-            const auto name=store->textureName(index);
-            if(FAILED(d->device->CreateTexture2D(&surface,nullptr,&slot.texture)) ||
-               FAILED(slot.texture.As(&sharing)) || FAILED(slot.texture.As(&slot.mutex)) ||
-               FAILED(d->video_device->CreateVideoProcessorOutputView(slot.texture.Get(),enumerator.Get(),&output,&slot.view)) ||
-               FAILED(sharing->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ,
-                                                  reinterpret_cast<LPCWSTR>(name.utf16()),&slot.handle)))return false;
-        }
+        // A slot is created only when actually used. A slow second viewer
+        // can still use the third surface without shrinking the frame queue.
+        if(!ensureSurface(d,0))return false;
         auto* video=d->video_context;
         auto* proc=processor.Get();
         RECT rect{0,0,frame->width,frame->height};
@@ -141,6 +145,7 @@ public:
         }
         const int index=store->acquireWrite();
         if(index<0)return true; // a slow window must not back up the decoder
+        if(!surfaces[index].handle && !ensureSurface(d,index)){store->abandon(index);return false;}
         auto& slot=surfaces[index];
         // AcquireSync timeout is a success-class HRESULT, so test for S_OK.
         const HRESULT acquired=slot.mutex->AcquireSync(0,4);
@@ -164,6 +169,22 @@ public:
         return true;
     }
 private:
+    D3D11_TEXTURE2D_DESC surface{};
+    bool ensureSurface(AVD3D11VADeviceContext* d,int index){
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC output{};
+        output.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
+        {
+            auto& slot=surfaces[index];
+            ComPtr<IDXGIResource1> sharing;
+            const auto name=store->textureName(index);
+            if(FAILED(d->device->CreateTexture2D(&surface,nullptr,&slot.texture)) ||
+               FAILED(slot.texture.As(&sharing)) || FAILED(slot.texture.As(&slot.mutex)) ||
+               FAILED(d->video_device->CreateVideoProcessorOutputView(slot.texture.Get(),enumerator.Get(),&output,&slot.view)) ||
+               FAILED(sharing->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ,
+                                                  reinterpret_cast<LPCWSTR>(name.utf16()),&slot.handle)))return false;
+        }
+        return true;
+    }
     std::shared_ptr<FrameStore> store;
     quint64 generation=0;
     bool announced=false;

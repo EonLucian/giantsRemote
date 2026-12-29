@@ -15,9 +15,13 @@ if [[ $(uname -s) != Darwin ]] || ! command -v xcodebuild >/dev/null; then
 fi
 sdk=iphoneos
 destination='generic/platform=iOS'
+compile_flags=(-onlyUsePackageVersionsFromResolvedFile)
 if [[ $mode == --simulator ]]; then
     sdk=iphonesimulator
     destination='generic/platform=iOS Simulator'
+    # Keep the Release configuration and simulator features, but avoid
+    # spending the UI test budget optimizing all the vendored C sources.
+    compile_flags+=(-skipPackageUpdates GCC_OPTIMIZATION_LEVEL=0 DEBUG_INFORMATION_FORMAT=dwarf)
 fi
 sdk_version=$(xcrun --sdk "$sdk" --show-sdk-version)
 if (( ${sdk_version%%.*} < 26 )); then
@@ -30,6 +34,21 @@ if [[ ! -f "$project/project.pbxproj" || ! -f "$root/moonlight-common/moonlight-
 fi
 mkdir -- "$output"
 output=$(cd -- "$output" && pwd -P)
+if [[ $mode == --simulator ]]; then
+    # Resolve the locked OpenSSL package into this build's DerivedData
+    # while Go compiles. Both steps must succeed before linking the app.
+    xcodebuild -quiet -resolvePackageDependencies -project "$project" -scheme 'giantsRemote iPad' \
+        -sdk "$sdk" -destination "$destination" -derivedDataPath "$output/DerivedData" \
+        -onlyUsePackageVersionsFromResolvedFile &
+    resolve_pid=$!
+    trap 'if [[ -n "$resolve_pid" ]]; then kill "$resolve_pid" 2>/dev/null || true; fi' EXIT
+fi
+bash "$root/giants-network/build.sh" "$sdk" "$output"
+if [[ $mode == --simulator ]]; then
+    wait "$resolve_pid"
+    resolve_pid=
+    echo 'Simulator dependencies resolved'
+fi
 
 # Resize the same app artwork for every catalog slot, including the marketing icon.
 catalog="$root/Limelight/Images.xcassets/AppIcon.appiconset"
@@ -45,7 +64,8 @@ for slot in json.loads((path/'Contents.json').read_text())['images']:
 PY
 xcodebuild -quiet -project "$project" -scheme 'giantsRemote iPad' -configuration Release \
     -sdk "$sdk" -destination "$destination" -derivedDataPath "$output/DerivedData" \
-    -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+    "${compile_flags[@]}" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+    "OTHER_LDFLAGS=\$(inherited) \"$output/libGRNetwork.a\" -framework Network -framework Security -framework SystemConfiguration -framework CoreFoundation -lresolv" \
     'OTHER_CFLAGS=$(inherited) "-ffile-prefix-map=$(SRCROOT)=."' \
     'OTHER_CPLUSPLUSFLAGS=$(inherited) "-ffile-prefix-map=$(SRCROOT)=."' build
 
@@ -58,6 +78,7 @@ fi
 
 cp "$root/Lucide-LICENSE.txt" "$app/"
 cp "$root/LICENSE.txt" "$app/Moonlight-LICENSE.txt"
+cp "$output/GRNetwork-LICENSE.txt" "$app/"
 xcrun lipo "$app/giantsRemote" -verify_arch arm64
 # The existing public workflow uses its original artifact name. Only the
 # transport filename is legacy. The bundle and local delivery use giantsRemote.

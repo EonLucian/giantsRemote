@@ -10,6 +10,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSaveFile>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStringList>
 #include <QStyleHints>
@@ -29,6 +30,12 @@ bool verifyLiveDisplayGroups(QObject* item, const QVariantList& displays);
 
 #include <algorithm>
 #include <cmath>
+
+// Fixed first peer issued by the isolated testcontrol server.
+QString verificationHostAddress() {
+    return qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WINDOWS_NET")
+        ? QStringLiteral("100.64.0.1") : QStringLiteral("127.0.0.1");
+}
 
 // Exercise the production QML actions on a live, private watch-only session.
 // A reconnect (even an automatic one) must fail the test.
@@ -141,6 +148,9 @@ static bool applyVerificationQuality(QObject* item)
     auto* frameRate = item->findChild<QObject*>(QStringLiteral("workbenchFrameRate"));
     auto* bitrate = item->findChild<QObject*>(QStringLiteral("workbenchBitrate"));
     auto* apply = item->findChild<QObject*>(QStringLiteral("workbenchApplyQuality"));
+    auto* color = item->findChild<QObject*>(QStringLiteral("workbenchColorMode"));
+    if(!color || !color->setProperty("currentIndex",qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_FULL_CHROMA")?1:0))
+        return false;
     return resolution && resolution->setProperty("currentIndex", sizeIndex) &&
             frameRate && frameRate->setProperty("currentIndex", rateIndex) &&
             bitrate && bitrate->setProperty("value", double(targetMbps)) && apply && QMetaObject::invokeMethod(apply, "clicked");
@@ -248,7 +258,8 @@ static bool checkStreamingSettings(QQuickWindow* window, QObject* item, const QD
     auto* bitrate = item->findChild<QQuickItem*>(QStringLiteral("workbenchBitrate"));
     auto* apply = item->findChild<QQuickItem*>(QStringLiteral("workbenchApplyQuality"));
     auto* automatic = item->findChild<QQuickItem*>(QStringLiteral("workbenchAutoRate"));
-    if (!appearance || !open || !sheet || !resolution || !rate || !bitrate || !apply || !automatic) return false;
+    auto* colorMode = item->findChild<QQuickItem*>(QStringLiteral("workbenchColorMode"));
+    if (!appearance || !open || !sheet || !resolution || !rate || !bitrate || !apply || !automatic || !colorMode) return false;
 
     const QStringList modes{QStringLiteral("dark"), QStringLiteral("light"), QStringLiteral("compact-contrast")};
     for (const QString& mode : modes) {
@@ -272,14 +283,16 @@ static bool checkStreamingSettings(QQuickWindow* window, QObject* item, const QD
             return false;
         }
         if (isDark && !window->grabWindow().save(directory.filePath(QStringLiteral("settings-dark.png")))) return false;
-        if (!checkMouseMenu(window, resolution, 1, directory.filePath(QStringLiteral("resolution-") + mode + QStringLiteral(".png"))) ||
+        if (colorMode->property("currentIndex").toInt()!=0 ||
+            !checkMouseMenu(window, colorMode, 1, directory.filePath(QStringLiteral("color-") + mode + QStringLiteral(".png"))) ||
+            !checkMouseMenu(window, resolution, 1, directory.filePath(QStringLiteral("resolution-") + mode + QStringLiteral(".png"))) ||
             !checkMouseMenu(window, rate, 0, isDark ? directory.filePath(QStringLiteral("frame-rate-dark.png")) : QString())) {
             qCritical() << "Mouse navigation or dropdown contrast failed" << mode;
             return false;
         }
         QTest::keyClick(window, Qt::Key_Escape);
         if (sheet->property("visible").toBool()) return false;
-        qInfo() << "Both streaming menus passed hover, contrast, and selection" << mode;
+        qInfo() << "Streaming menus passed hover, contrast, and selection" << mode;
     }
 
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerInWindow(open));
@@ -307,6 +320,13 @@ static bool checkStreamingSettings(QQuickWindow* window, QObject* item, const QD
     if (popup->property("visible").toBool() || !sheet->property("visible").toBool() ||
         rate->property("currentIndex").toInt() != 1) return false;
     QTest::keyClick(window, Qt::Key_Tab);
+    if (!colorMode->hasActiveFocus()) return false;
+    QTest::keyClick(window, Qt::Key_Space);
+    QTest::qWait(240);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Return);
+    if (colorMode->property("currentIndex").toInt()!=1) return false;
+    QTest::keyClick(window, Qt::Key_Tab);
     if (!automatic->hasActiveFocus()) return false;
     QTest::keyClick(window, Qt::Key_Space);
     if (automatic->property("checked").toBool() || !bitrate->isEnabled()) return false;
@@ -321,7 +341,8 @@ static bool checkStreamingSettings(QQuickWindow* window, QObject* item, const QD
     if (!sheet->property("visible").toBool() || resolution->property("currentIndex").toInt() != 1 ||
         rate->property("currentIndex").toInt() != 1 || bitrate->property("value").toDouble() != 39.5) return false;
     if (automatic->property("checked").toBool() || !bitrate->isEnabled()) return false;
-    qInfo("Streaming settings passed automatic default, manual override, keyboard focus, cancellation and apply");
+    if (colorMode->property("currentIndex").toInt()!=1) return false;
+    qInfo("PASS streaming settings: 4:4:4, automatic default, manual override, keyboard focus, cancellation and apply");
     return true;
 }
 
@@ -449,19 +470,18 @@ static bool checkApplicationEntry(QQuickWindow* window, QObject* item, const QDi
     auto* access=item->findChild<QObject*>(QStringLiteral("workbenchAccount"));
     auto* add=item->findChild<QObject*>(QStringLiteral("workbenchAddDevice"));
     auto* address=item->findChild<QObject*>(QStringLiteral("workbenchHostAddress"));
-    if(!appearance||!login||!name||!password||!submit||!access||!add||!address||!login->isVisible())return false;
+    if(!appearance||!login||name||password||!submit||!access||!add||!address||!login->isVisible()||
+       !submit->property("text").toString().contains(QStringLiteral("Tailscale")))return false;
     appearance->setProperty("followSystem",false);
     for(const auto compact:{false,true}){
         window->resize(compact?QSize(720,530):QSize(1120,690));
         QTest::qWait(300);
         if(!window->grabWindow().save(directory.filePath(compact?QStringLiteral("login-compact.png"):QStringLiteral("login.png"))))return false;
     }
-    name->setProperty("text",QStringLiteral("fixture-account"));
-    password->setProperty("text",QStringLiteral("synthetic-password"));
     QTest::qWait(100);
     if(!submit->property("enabled").toBool()||!QMetaObject::invokeMethod(submit,"clicked"))return false;
     QTest::qWait(250);
-    if(login->isVisible()||!password->property("text").toString().isEmpty()||
+    if(login->isVisible()||
             !access->property("state").toMap().value("loggedIn").toBool())return false;
     if(!item->property("hasDevice").toBool())return false;
     auto* local=qobject_cast<LocalAccess*>(access);
@@ -517,7 +537,7 @@ static bool checkApplicationEntry(QQuickWindow* window, QObject* item, const QDi
     if(!window->grabWindow().save(directory.filePath(QStringLiteral("manual-address.png"))))return false;
     QMetaObject::invokeMethod(add,"close");
     if(item->findChild<QObject*>(QStringLiteral("workbenchPairing")))return false;
-    qInfo("Account UI passed first login, password clearing, compact layout, manual address and absence of PIN screen (synthetic transport)");
+    qInfo("Account UI passed Tailscale login without password fields, compact layout, manual address and absence of PIN screen (synthetic transport)");
     return true;
 }
 
@@ -530,6 +550,23 @@ static bool checkWorkbenchTray(QQuickWindow* window, QObject* item, bool realShe
     const auto hwnd = FindWindowW(L"giantsRemote.Workbench.Verify.v1", nullptr);
     DWORD pid = 0;
     if (!tray || !sheet || !hwnd || !GetWindowThreadProcessId(hwnd, &pid) || pid != GetCurrentProcessId()) return false;
+    tray->refreshSignIn();
+    if(!tray->signInAvailable() || tray->startsAtSignIn())return false;
+    tray->setStartAtSignIn(true);
+    tray->refreshSignIn();
+    if(!tray->startsAtSignIn())return false;
+    tray->setStartAtSignIn(false);
+    if(tray->startsAtSignIn())return false;
+    QSettings startup(QDir(qEnvironmentVariable("JRC_WORKBENCH_VERIFY_DIR")).filePath("sign-in-fixture.ini"),QSettings::IniFormat);
+    startup.setValue("giantsRemote","unrelated command");
+    startup.sync();
+    tray->setStartAtSignIn(true);
+    tray->setStartAtSignIn(false);
+    if(tray->signInAvailable() || startup.value("giantsRemote").toString()!="unrelated command")return false;
+    startup.remove("giantsRemote");
+    startup.sync();
+    tray->refreshSignIn();
+    qInfo("PASS opt-in Windows sign-in startup, toggle, and protection against unrelated entries in isolated preferences");
     auto hidden = [&] {
         QTest::qWait(85);
         return !window->isVisible() && !IsWindowVisible(HWND(window->winId())) &&
@@ -771,6 +808,9 @@ void startWorkbenchProbe(QObject* root)
                         && session->frames()->referenceSize()==expected && session->frames()->receivedFrames()>baseline &&
                         !services->displays().isEmpty() && transport.value("adaptive").toBool() &&
                         ((packetLoss||clean) ? actualOK : (live ? minRatio<=650 : initial>minimum) && rate>minimum);
+                    qInfo()<<"Loopback decoded format"<<session->frames()->videoPath();
+                    if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_FULL_CHROMA"))
+                        passed=passed && session->frames()->chroma()==444;
                     qInfo()<<"Loopback final sample"<<session->frames()->referenceSize()
                            <<"fps"<<session->frames()->receivedFps();
                     qInfo()<<"Loopback encoder targets"<<initial<<minimum<<rate<<"PASS"<<passed;
@@ -798,66 +838,26 @@ void startWorkbenchProbe(QObject* root)
             auto* name=item->findChild<QObject*>(QStringLiteral("workbenchUsername"));
             auto* password=item->findChild<QObject*>(QStringLiteral("workbenchPassword"));
             auto* submit=item->findChild<QObject*>(QStringLiteral("workbenchLoginSubmit"));
-            bool passed=access&&name&&password&&submit&&waitFor([&]{return !access->busy()&&access->verificationProcessId()>0;});
+            bool passed=access&&!name&&!password&&submit&&waitFor([&]{return !access->busy()&&access->verificationProcessId()>0;});
             passed = passed && access->verificationStarts == 2 && !access->state().contains("helperUnavailable");
             if (passed) qInfo("PASS helper FailedToStart retried exactly once and recovered");
             if(passed){
-                QElapsedTimer login; login.start();
-                name->setProperty("text",QStringLiteral("fixture-peer-account"));
-                password->setProperty("text",QStringLiteral("synthetic-long-password"));
-                passed=QMetaObject::invokeMethod(submit,"clicked")&&waitFor([&]{return !access->busy()&&access->state().value("loggedIn").toBool();});
-                qInfo()<<"Viewer QA: helper restored account in ms"<<login.elapsed()<<passed<<"starting"<<access->state().value("starting");
-            }
-            if(passed){
-                auto* sheet=item->findChild<QObject*>(QStringLiteral("workbenchLocalAccess"));
-                passed=sheet&&QMetaObject::invokeMethod(sheet,"open");
-                QTest::qWait(350);
-                const auto size=QSizeF(sheet->property("width").toDouble(),sheet->property("height").toDouble());
-                QSignalSpy busyChanges(access,&LocalAccess::busyChanged);
-                QSignalSpy stateChanges(access,&LocalAccess::stateChanged);
-                QSignalSpy visibility(sheet,SIGNAL(visibleChanged()));
-                QSignalSpy heightChanges(sheet,SIGNAL(heightChanged()));
-                // The cache snapshot precedes the first network check. Labels change
-                // when it finishes, but the open panel must not move or disappear.
-                passed=passed&&waitFor([&]{return !access->state().value("starting").toBool();});
-                QTest::qWait(220);
-                passed=passed&&visibility.isEmpty()&&heightChanges.isEmpty();
-                qInfo()<<"Viewer QA: account panel stable when readiness arrived"<<passed;
-                const auto origin=QPointF(sheet->property("x").toDouble(),sheet->property("y").toDouble());
-                const auto dpr=window->devicePixelRatio();
-                const auto rectangle=QRectF(origin*dpr,size*dpr).toAlignedRect().adjusted(12,12,-12,-12);
-                const auto baseline=window->grabWindow().copy(rectangle).convertToFormat(QImage::Format_RGB32);
-                // Real Java pipe: polling must not disable controls, resize or flash the open popup.
-                for(int i=0;passed&&i<60;i++){
-                    QTest::qWait(100);
-                    passed=sheet->property("visible").toBool()&&!access->busy()
-                            &&size==QSizeF(sheet->property("width").toDouble(),sheet->property("height").toDouble());
-                    const auto frame=window->grabWindow().copy(rectangle).convertToFormat(QImage::Format_RGB32);
-                    int changedPixels=0;
-                    for(int y=0;y<frame.height();y++)for(int x=0;x<frame.width();x++)
-                        if(frame.pixel(x,y)!=baseline.pixel(x,y))++changedPixels;
-                    passed=passed&&frame.size()==baseline.size()&&changedPixels<frame.width()*frame.height()/10;
-                }
-                qInfo()<<"Viewer QA: helper status changes"<<stateChanges.size()<<"busy"<<busyChanges.size()
-                       <<"visibility"<<visibility.size()<<"height"<<heightChanges.size()<<"stable pixels"<<passed;
-                passed=passed&&busyChanges.isEmpty()&&stateChanges.size()<4&&visibility.isEmpty()&&heightChanges.isEmpty();
+                // A clean launch must not assume a system Tailscale identity,
+                // pop a browser or accept legacy credentials.
+                auto loggedOut=[&]{return !access->state().value("loggedIn").toBool() &&
+                    !access->state().value("online").toBool() && access->state().value("embedded").toBool() &&
+                    access->state().value("networkState").toString()==QStringLiteral("STOPPED") &&
+                    submit->property("text").toString().contains(QStringLiteral("Tailscale"));};
+                passed=loggedOut()&&access->request({{"command",QStringLiteral("login")},{"password",QStringLiteral("invalid")}})&&
+                       waitFor([&]{return !access->busy();})&&!access->state().value("ok").toBool()&&loggedOut();
                 if(passed){
-                    passed=access->request({{"command",QStringLiteral("status")}})&&!access->busy()
-                            &&access->request({{"command",QStringLiteral("privacy-off")}})&&access->busy()
-                            &&waitFor([&]{return !access->busy();});
+                    const auto previous=access->verificationProcessId();
+                    access->verificationCrashHelper();
+                    passed=waitFor([&]{return access->verificationProcessId()>0&&access->verificationProcessId()!=previous&&
+                                         !access->busy()&&loggedOut();});
                 }
-                if(passed)window->grabWindow().save(directory.filePath(QStringLiteral("account-polling.png")));
-                QMetaObject::invokeMethod(sheet,"close");
-                qInfo(passed?"PASS real status polling keeps account popup geometry and controls stable; interactive click queued during polling":"Account polling verification failed");
             }
-            if(passed){
-                const auto previous=access->verificationProcessId();access->verificationCrashHelper();
-                passed=waitFor([&]{return access->verificationProcessId()>0&&access->verificationProcessId()!=previous&&!access->busy();})
-                    &&access->state().value("loggedIn").toBool()&&!access->state().value("online").toBool()
-                    &&access->state().value("username").toString()==QStringLiteral("fixture-peer-account")
-                    &&password->property("text").toString().isEmpty();
-            }
-            qInfo(passed?"PASS real packaged helper login, forced-helper-exit recovery and DPAPI automatic login; engine deliberately absent, no backend started":"Real packaged helper verification failed");
+            qInfo(passed?"PASS real packaged helper restoration, rejected legacy credentials, no automatic enrollment":"Real packaged helper verification failed");
             QCoreApplication::exit(passed?0:1);
         });
         return;
@@ -1018,23 +1018,34 @@ void startWorkbenchProbe(QObject* root)
                 qInfo("PASS update requires explicit confirmation and cancel starts no download");
                 access->verificationUpdateState(true,false);
                 QTest::qWait(100);
-                if(access->verificationRestarts!=1){qCritical("Idle update did not restart");QCoreApplication::exit(1);return;}
+                auto* restart=window->findChild<QQuickItem*>("workbenchRestartUpdate");
+                if(!restart || restart->isEnabled() || access->verificationRestarts!=0){
+                    qCritical("Immediate restart was not blocked");QCoreApplication::exit(1);return;}
+                QTest::qWait(1000);
+                if(!restart->isEnabled() || access->verificationRestarts!=0){
+                    qCritical("Idle update restarted without consent");QCoreApplication::exit(1);return;}
+                window->grabWindow().save(directory.filePath("restart-confirmation.png"));
+                QTest::keyClick(window,Qt::Key_Escape);
+                QTest::qWait(180);
+                if(sheet->property("visible").toBool() || access->verificationRestarts ||
+                   !QMetaObject::invokeMethod(update,"clicked")){
+                    qCritical("Postponing restart failed");QCoreApplication::exit(1);return;}
+                QTest::qWait(180);
                 access->verificationUpdateState(false,false);
                 QTest::qWait(50);
                 if(!confirm->isVisible() || !QMetaObject::invokeMethod(confirm,"clicked") || access->verificationUpdates!=2) {
                     qCritical("Late publication was not offered");QCoreApplication::exit(1);return;
                 }
                 access->verificationUpdateState(true,true);
-                QTest::qWait(100);
-                auto* restart=window->findChild<QQuickItem*>("workbenchRestartUpdate");
-                if(!restart||!restart->isVisible()||restart->isEnabled()||access->verificationRestarts!=1) {
+                QTest::qWait(1100);
+                if(!restart->isVisible()||restart->isEnabled()||access->verificationRestarts!=0) {
                     qCritical("Active stream was interrupted");QCoreApplication::exit(1);return;
                 }
                 access->verificationUpdateState(true,false);
                 QTest::qWait(100);
-                if(!restart->isEnabled()||access->verificationRestarts!=1||!QMetaObject::invokeMethod(restart,"clicked")
-                   ||access->verificationRestarts!=2){qCritical("Restart after stream failed");QCoreApplication::exit(1);return;}
-                qInfo("PASS late local release, idle auto restart and deferred restart during an active stream");
+                if(!restart->isEnabled()||access->verificationRestarts!=0||!QMetaObject::invokeMethod(restart,"clicked")
+                   ||access->verificationRestarts!=1){qCritical("Restart after stream failed");QCoreApplication::exit(1);return;}
+                qInfo("PASS idle update stays open, postpone, active stream guard and explicit restart");
             }
             // The workbench intercepts ordinary close requests to minimize to tray.
             QCoreApplication::exit(0);

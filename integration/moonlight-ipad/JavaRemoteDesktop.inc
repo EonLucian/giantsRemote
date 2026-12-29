@@ -41,7 +41,24 @@
     CGRect canvas = JRCanvas(_jrcScreens);
     CGRect selected = canvas;
     NSString *key = self.streamConfig.jrScreenKey;
-    if (key.length) {
+    if (self.streamConfig.jrBothDisplays) {
+        NSArray *confirmed = _jrcDesktop.latestReport[@"displays"];
+        if (key.length || !JRCanShowBoth(self.streamConfig.jrScreens,confirmed) ||
+            ![_jrcScreens isEqual:confirmed]) {
+            _jrcViewport.hidden = YES;
+            _jrcLayoutReady = NO;
+            _jrcRasterSafe = NO;
+            [self jrcSendSessionMode];
+            [self jrcSyncStreamInput];
+            [self jrcWaitForLayout];
+            if (confirmed.count) {
+                [_jrcLayoutRetry setTitle:@"显示屏布局已变化。请返回工作台重新确认双屏。" forState:UIControlStateNormal];
+            }
+            return;
+        }
+        _jrcScreenID = nil;
+        _jrcDisplay.accessibilityValue = @"双屏总览";
+    } else if (key.length) {
         NSDictionary *match = nil;
         if (!CGRectIsNull(canvas)) {
             for (NSDictionary *tile in _jrcScreens) {
@@ -74,6 +91,30 @@
         [self jrcWaitForLayout];
         return;
     }
+    CGSize sample = [_streamView jrcObservedRaster];
+    _jrcLastRaster = sample;
+    JRViewportFit fitStatus = JRViewportCheck(host.width,host.height,selected.size.width,selected.size.height,
+        canvas.size.width,canvas.size.height,self.streamConfig.width,self.streamConfig.height,sample.width,sample.height);
+    BOOL wasSafe = _jrcRasterSafe;
+    _jrcRasterSafe = fitStatus == JRFitAligned || fitStatus == JRFitLetterbox;
+    if (self.streamConfig.jrBothDisplays && _jrcRasterSafe)
+        _jrcFitInfo.text = @"双屏总览按电脑的排列显示。选择单个显示屏可放大画面并节省带宽。";
+    else if (fitStatus == JRFitAligned)
+        _jrcFitInfo.text = @"当前显示区域比例已匹配。未验证画面内容。";
+    else if (fitStatus == JRFitLetterbox)
+        _jrcFitInfo.text = @"当前比例不同，保留黑边，不裁切或拉伸。可退出后按新窗口重新请求超级屏。";
+    else {
+        _jrcFitInfo.text = fitStatus == JRFitPending ? @"正在等待新画面尺寸…" : @"主机与收到的画面尺寸不一致，已暂停输入。";
+        _jrcViewport.hidden = YES;
+        // Geometry and input must agree before showing a potentially stretched
+        // frame or forwarding input through an obsolete coordinate transform.
+        // Suspend input locally without revoking an active privacy-screen
+        // lease merely because a new image geometry is in flight.
+        if (wasSafe) [self jrcSyncStreamInput];
+        [self jrcWaitForLayout];
+        [_jrcLayoutRetry setTitle:_jrcFitInfo.text forState:UIControlStateNormal];
+        return;
+    }
     CGFloat ratio = (CGFloat)self.streamConfig.width / self.streamConfig.height;
     CGSize video = CGSizeMake(MIN(view.width, view.height * ratio), MIN(view.height, view.width / ratio));
     CGFloat fit = MIN(video.width / canvas.size.width, video.height / canvas.size.height);
@@ -84,11 +125,11 @@
     _streamView.transform = CGAffineTransformMakeScale(scale, scale);
     _streamView.center = CGPointMake(clipped.width / 2 + (CGRectGetMidX(canvas) - CGRectGetMidX(selected)) * fit * scale,
                                      clipped.height / 2 + (CGRectGetMidY(canvas) - CGRectGetMidY(selected)) * fit * scale);
-    if (!_jrcLayoutReady) {
-        _jrcViewport.hidden = NO;
+    _jrcViewport.hidden = NO;
+    [_jrcLayoutRetry removeFromSuperview];
+    _jrcLayoutRetry = nil;
+    if (!_jrcLayoutReady || !wasSafe) {
         _jrcLayoutReady = YES;
-        [_jrcLayoutRetry removeFromSuperview];
-        _jrcLayoutRetry = nil;
         [self jrcSendSessionMode];
         [self jrcSyncStreamInput];
     }
@@ -106,8 +147,13 @@
 - (void)jrcReplaceDisplay:(NSDictionary *)tile {
     if (_jrcInactive || _jrcClosing || !_jrcReady || !_jrcLayoutReady) return;
     UINavigationController *nav = self.navigationController;
-    NSString *key = JRDisplayKey(_jrcScreens, tile[@"id"]);
-    if (nav.topViewController != self || !key.length || [key isEqual:self.streamConfig.jrScreenKey]) return;
+    BOOL both = (tile == nil);
+    NSArray *confirmed = _jrcDesktop.latestReport[@"displays"];
+    if (nav.topViewController != self || ![_jrcScreens isEqual:confirmed] ||
+        _jrcLive.queued || _jrcLive.expecting || _jrcLive.host.pending) return;
+    NSString *key = both ? nil : JRDisplayKey(_jrcScreens, tile[@"id"]);
+    if (both ? (self.streamConfig.jrBothDisplays || !JRCanShowBoth(_jrcScreens,confirmed)) :
+        (!key.length || [key isEqual:self.streamConfig.jrScreenKey] || ![_jrcScreens containsObject:tile])) return;
     // Negotiating a new canvas releases the existing privacy lease. Never
     // trigger that automatically while privacy is on or its state is unknown.
     if (![self jrcCanChangeStream]) {
@@ -117,7 +163,13 @@
     }
     TemporarySettings *settings = [[DataManager new] getSettings];
     CGSize size = JRStreamRaster(_jrcScreens, CGSizeMake(settings.width.intValue,settings.height.intValue), key);
-    [self jrcReplaceSession:[self jrcNextConfig:key raster:size]];
+    size = JRLimitRaster(size, VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC));
+    if (!JRLiveValid((JRLiveSize){(int)size.width,(int)size.height,self.streamConfig.frameRate})) return;
+    StreamConfiguration *next = [self jrcNextConfig:key raster:size];
+    next.jrChangingDisplay = YES;
+    next.jrResumeWatchOnly = _jrcWatchOnly;
+    next.jrBothDisplays = both;
+    [self jrcReplaceSession:next];
 }
 
 - (StreamConfiguration *)jrcNextConfig:(NSString *)key raster:(CGSize)size {
@@ -126,6 +178,7 @@
     next.jrHostName = current.jrHostName;
     next.jrScreens = _jrcScreens;
     next.jrScreenKey = key;
+    next.jrBothDisplays = current.jrBothDisplays;
     next.host = [current.host copy];
     next.httpsPort = current.httpsPort;
     next.serverCert = [current.serverCert copy];
@@ -165,14 +218,17 @@
 - (void)jrcChooseDisplay:(UIView *)source {
     if (self.presentedViewController || _jrcScreens.count < 2 ||
         _jrcLive.queued || _jrcLive.expecting || _jrcLive.host.pending) return;
-    if (self.streamConfig.jrScreenKey.length && ![self jrcCanChangeStream]) {
+    BOOL canSelect = self.streamConfig.jrScreenKey.length || self.streamConfig.jrBothDisplays;
+    if (canSelect && ![self jrcCanChangeStream]) {
         UIAlertController *notice = [UIAlertController alertControllerWithTitle:@"暂时无法切换显示屏"
             message:@"切换需要重新建立视频连接，请先在控制中心确认隐私屏已关闭。" preferredStyle:UIAlertControllerStyleAlert];
         [notice addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:notice animated:YES completion:nil];
         return;
     }
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择显示屏" message:nil
+    BOOL offerBoth = canSelect && JRCanShowBoth(_jrcScreens,_jrcDesktop.latestReport[@"displays"]);
+    NSString *detail = offerBoth ? @"双屏总览同时显示两块屏幕，单屏模式只传输所选屏幕。切换时会短暂重连。" : nil;
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择显示屏" message:detail
         preferredStyle:UIAlertControllerStyleActionSheet];
     for (NSDictionary *tile in _jrcScreens) {
         NSString *title = [NSString stringWithFormat:@"显示屏 %lu  %@%@",
@@ -180,7 +236,7 @@
             [tile[@"id"] isEqual:_jrcScreenID] ? @"  · 当前" : @""];
         [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             if (self->_jrcClosing || self->_jrcInactive) return;
-            if (self.streamConfig.jrScreenKey.length && ![tile[@"id"] isEqual:self->_jrcScreenID]) {
+            if (canSelect && ![tile[@"id"] isEqual:self->_jrcScreenID]) {
                 [self jrcReplaceDisplay:tile];
                 return;
             }
@@ -188,6 +244,14 @@
             [self jrcPositionDesktop];
             [self jrcClosePanel];
         }]];
+    }
+    if (offerBoth) {
+        UIAlertAction *overview = [UIAlertAction actionWithTitle:self.streamConfig.jrBothDisplays ?
+            @"双屏总览  · 当前" : @"双屏总览" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                [self jrcReplaceDisplay:nil];
+            }];
+        overview.enabled = !self.streamConfig.jrBothDisplays;
+        [sheet addAction:overview];
     }
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView = source;
@@ -205,6 +269,8 @@
 
 - (void)jrcEndDesktop {
     _jrcLayoutReady = NO;
+    _jrcRasterSafe = NO;
+    _jrcLastRaster = CGSizeZero;
     _jrcViewport.hidden = YES;
     [_jrcLayoutRetry removeFromSuperview];
     _jrcLayoutRetry = nil;
@@ -221,8 +287,10 @@
 - (void)jrcRefreshDesktop {
     if (_jrcInactive || !_jrcReady || _jrcClosing) return;
     NSArray *screens = _jrcDesktop.latestReport[@"displays"];
-    if (!_jrcLayoutReady || (screens.count && ![screens isEqual:_jrcScreens])) {
-        if (screens.count) _jrcScreens = screens;
+    BOOL overview = self.streamConfig.jrBothDisplays;
+    if (!_jrcLayoutReady || !_jrcRasterSafe || (overview && !screens.count) ||
+        (screens.count && ![screens isEqual:_jrcScreens])) {
+        if (screens.count && !overview) _jrcScreens = screens;
         [self jrcPositionDesktop];
     }
     [_jrcDesktop startReport];

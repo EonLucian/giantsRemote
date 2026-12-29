@@ -27,17 +27,7 @@ public:
         store=frame.store;
         extent=size;
         D3D11_TEXTURE2D_DESC desc{};
-        for(int i=0;i<FrameStore::TextureCount;++i){
-            const QString name=store->textureName(i);
-            auto& slot=shared[i];
-            if(FAILED(device->OpenSharedResourceByName(reinterpret_cast<LPCWSTR>(name.utf16()),
-                       DXGI_SHARED_RESOURCE_READ,IID_PPV_ARGS(&slot.texture))) ||
-               FAILED(slot.texture.As(&slot.mutex)))return false;
-            slot.texture->GetDesc(&desc);
-            if(desc.Width!=UINT(frame.layout().width)||desc.Height!=UINT(frame.layout().height)||
-               desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.MipLevels!=1||desc.ArraySize!=1||
-               desc.SampleDesc.Count!=1)return false;
-        }
+        if(!attachSlot(frame,desc))return false;
         // Qt retains its image across scene graph frames. A local crop keeps
         // the shared mutex free during presentation and while a window is hidden.
         desc.Width=UINT(size.width());desc.Height=UINT(size.height());
@@ -51,12 +41,28 @@ public:
         setFiltering(QSGTexture::Linear);
         return true;
     }
+    bool attachSlot(const FrameStore::Lease& frame,D3D11_TEXTURE2D_DESC& desc){
+        const int i=frame.slot;
+        if(i<0 || i>=FrameStore::TextureCount)return false;
+            const QString name=store->textureName(i);
+            auto& slot=shared[i];
+            if(FAILED(device->OpenSharedResourceByName(reinterpret_cast<LPCWSTR>(name.utf16()),
+                       DXGI_SHARED_RESOURCE_READ,IID_PPV_ARGS(&slot.texture))) ||
+               FAILED(slot.texture.As(&slot.mutex)))return false;
+            slot.texture->GetDesc(&desc);
+            if(desc.Width!=UINT(frame.layout().width)||desc.Height!=UINT(frame.layout().height)||
+               desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.MipLevels!=1||desc.ArraySize!=1||
+               desc.SampleDesc.Count!=1)return false;
+        return true;
+    }
     bool matches(const FrameStore::Lease& current,const QSize& size)const{
         return current.store==store && size==extent;
     }
     bool copy(const FrameStore::Lease& frame, const QRect& region, const QRectF& target){
         if(frame.slot<0||frame.slot>=FrameStore::TextureCount)return false;
         auto& slot=shared[frame.slot];
+        D3D11_TEXTURE2D_DESC desc{};
+        if(!slot.mutex && !attachSlot(frame,desc))return false;
         const auto hr=slot.mutex->AcquireSync(0,5);
         if(hr!=S_OK){
             // Hold the last good image only for this same display. Never show

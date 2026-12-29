@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
-/** A bounded, read-only query of the installed Windows Tailscale client. */
+/** Bounded status reads. The opt-in controller separately requests service startup. */
 final class TailscaleStatus {
     enum State { CONNECTED, STOPPED, LOGIN_REQUIRED, APPROVAL_REQUIRED, STARTING, NOT_INSTALLED, UNKNOWN }
 
@@ -48,10 +48,10 @@ final class TailscaleStatus {
     private static final int MAX_STATUS = 64 * 1024;
     private static final int MAX_SNAPSHOT = 2 * 1024 * 1024;
 
-    /** Only ephemeral IPv4 candidates leave the parser. No tailnet account names or DNS data. */
-    record Snapshot(Result local,List<String> peers) {
-        Snapshot(Result local){this(local,List.of());}
-        Snapshot { peers=List.copyOf(peers); }
+    /** Only tailnet IPv4 candidates and transient path types leave the parser. */
+    record Snapshot(Result local,List<String> peers,Map<String,String> paths) {
+        Snapshot(Result local){this(local,List.of(),Map.of());}
+        Snapshot { peers=List.copyOf(peers);paths=Map.copyOf(paths); }
     }
     private static final Pattern SERVICE_COMMAND = Pattern.compile("^(?:\"([^\"]+)\"|(.+?\\.exe))(?:\\s.*)?$", Pattern.CASE_INSENSITIVE);
 
@@ -88,13 +88,31 @@ final class TailscaleStatus {
     }
 
     private static List<String> addresses(Map<String,Object> data) {
-        if(!"Running".equals(data.get("BackendState"))||!(data.get("Peer") instanceof Map<?,?> peers))return List.of();
-        var addresses=new java.util.LinkedHashSet<String>();
+        return List.copyOf(paths(data).keySet());
+    }
+
+    private static boolean present(Object value) {
+        return value instanceof String s && !s.isBlank();
+    }
+
+    static String route(Map<?,?> peer) {
+        // Relay is the home DERP even when connected directly. Never infer a
+        // live route from a stale endpoint or a relay region alone.
+        if (!Boolean.TRUE.equals(peer.get("Online")) || !Boolean.TRUE.equals(peer.get("Active"))) return "";
+        if (present(peer.get("CurAddr"))) return "direct";
+        if (present(peer.get("PeerRelay"))) return "peer";
+        return present(peer.get("Relay")) ? "derp" : "";
+    }
+
+    private static Map<String,String> paths(Map<String,Object> data) {
+        if(!"Running".equals(data.get("BackendState"))||!(data.get("Peer") instanceof Map<?,?> peers))return Map.of();
+        var addresses=new LinkedHashMap<String,String>();
         for(var value:peers.values())if(value instanceof Map<?,?> peer&&Boolean.TRUE.equals(peer.get("Online"))
                 &&peer.get("TailscaleIPs") instanceof List<?> ips){
-            for(var ip:ips)if(ip instanceof String address&&AccountDevices.tailscale(address)&&addresses.size()<256)addresses.add(address);
+            for(var ip:ips)if(ip instanceof String address&&AccountDevices.tailscale(address)&&addresses.size()<256)
+                addresses.putIfAbsent(address,route(peer));
         }
-        return List.copyOf(addresses);
+        return addresses;
     }
 
     private static Snapshot readStatus(Path cli, boolean includePeers) throws IOException {
@@ -137,8 +155,10 @@ final class TailscaleStatus {
                 case "Starting" -> state(State.STARTING);
                 default -> state(State.UNKNOWN);
             };
-            return new Snapshot(local,local.address()==null?List.of():addresses(data).stream()
-                    .filter(ip->!ip.equals(local.address())).toList());
+            if (local.address()==null) return new Snapshot(local);
+            var routes=new LinkedHashMap<>(paths(data));
+            routes.remove(local.address());
+            return new Snapshot(local,List.copyOf(routes.keySet()),routes);
         } catch (IllegalArgumentException invalid) {
             return new Snapshot(state(State.UNKNOWN));
         }
@@ -161,6 +181,31 @@ final class TailscaleStatus {
         if (!service.isAbsolute() || service.getFileName() == null
                 || !service.getFileName().toString().toLowerCase(Locale.ROOT).equals("tailscaled.exe")) return null;
         return service.resolveSibling("tailscale.exe");
+    }
+
+    /** Always use the registered service's sibling, never PATH, a working directory or a peer value. */
+    static Path registeredClient() throws IOException {
+        var service=readService();
+        return service.state()>0 ? service.cli() : null;
+    }
+
+    static boolean serviceStopped() throws IOException {return readService().state()==1;}
+
+    static boolean startService() {
+        ServiceApi api=ServiceApi.INSTANCE;
+        Pointer manager=api.OpenSCManagerW(null,null,1);
+        if(manager==null)return false;
+        try {
+            Pointer service=api.OpenServiceW(manager,new WString("Tailscale"),0x10);
+            if(service==null)return false;
+            try {
+                return api.StartServiceW(service,0,null)!=0 || Native.getLastError()==1056;
+            } finally {
+                api.CloseServiceHandle(service);
+            }
+        } finally {
+            api.CloseServiceHandle(manager);
+        }
     }
 
     private static Service readService() throws IOException {
@@ -195,6 +240,7 @@ final class TailscaleStatus {
         Pointer OpenSCManagerW(Pointer machine, Pointer database, int access);
         Pointer OpenServiceW(Pointer manager, WString name, int access);
         int QueryServiceStatus(Pointer service, Pointer status);
+        int StartServiceW(Pointer service,int count,Pointer arguments);
         int QueryServiceConfigW(Pointer service, Pointer config, int bytes, Pointer required);
         int CloseServiceHandle(Pointer handle);
     }

@@ -7,6 +7,7 @@
 #import "HttpManager.h"
 #import "Utils.h"
 #import <Security/Security.h>
+#import <VideoToolbox/VideoToolbox.h>
 #import <UIKit/UIKit.h>
 
 @interface JRDesktopClient : HttpManager <NSURLSessionTaskDelegate>
@@ -151,6 +152,23 @@ static inline CGSize JRStreamRaster(NSArray *screens, CGSize requested, NSString
     return JRRaster(screens, requested);
 }
 
+// An explicit two-monitor request is bound to the same approved layout
+// for its entire lifetime. A replaced or extra monitor must never silently
+// become visible when a session restarts, including automatic recovery.
+static inline BOOL JRCanShowBoth(NSArray *approved, NSArray *current) {
+    return [approved isKindOfClass:NSArray.class] && approved.count == 2 &&
+           [approved isEqual:current] && !CGRectIsNull(JRCanvas(current)) &&
+           JRDisplayKey(current,nil).length > 0;
+}
+
+static inline CGSize JRLimitRaster(CGSize size, BOOL wide) {
+    if (!wide && MAX(size.width,size.height) > 4096) {
+        CGFloat scale = 4096.0 / MAX(size.width,size.height);
+        return CGSizeMake(2*floor(size.width*scale/2), 2*floor(size.height*scale/2));
+    }
+    return size;
+}
+
 // Live presets use exactly the same display key and coordinate system as launch.
 // Never fall back to an all-screen raster if the selected display disappeared.
 static inline JRLiveSize JRLiveRaster(NSArray *screens, NSString *identifier, NSString *key,
@@ -158,11 +176,7 @@ static inline JRLiveSize JRLiveRaster(NSArray *screens, NSString *identifier, NS
     if (CGRectIsNull(JRCanvas(screens)) ||
         (key.length && ![JRDisplayKey(screens, identifier) isEqual:key]) ||
         (preset != 720 && preset != 1080 && preset != 1440)) return (JRLiveSize){0};
-    CGSize size = JRStreamRaster(screens, CGSizeMake(preset * 16 / 9, preset), key);
-    if (h264 && MAX(size.width, size.height) > 4096) {
-        CGFloat scale = 4096.0 / MAX(size.width, size.height);
-        size = CGSizeMake(2 * floor(size.width * scale / 2), 2 * floor(size.height * scale / 2));
-    }
+    CGSize size = JRLimitRaster(JRStreamRaster(screens, CGSizeMake(preset * 16 / 9, preset), key), !h264);
     return (JRLiveSize){(int)size.width, (int)size.height, fps};
 }
 

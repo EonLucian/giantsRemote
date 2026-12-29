@@ -17,7 +17,10 @@ public:
     Time wait(Time now) {
         if (!period) return 0;
         if (due >= 0) return std::max<Time>(0, due - now);
-        if (lastArrival >= 0 && now - lastArrival > 3 * period) {
+        // A delayed pending frame may have just been shown even when its
+        // original arrival is old. Do not erase that fresh presentation.
+        const auto lastActivity = std::max(lastArrival, lastDisplay);
+        if (lastActivity >= 0 && now - lastActivity > 3 * period) {
             // No debt after an idle desktop, suspend, or a long decoder stall.
             previousBurst = lastDisplay = -1;
             smoothUntil = 0;

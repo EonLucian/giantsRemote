@@ -90,6 +90,7 @@ static double JRFileNow(void) {
         if (_closed) return NO;
         if (!_session) {
             NSURLSessionConfiguration *options = JRCAccountOptions();
+            if (!GRConfigureSession(options,request.URL)) return NO;
             options.timeoutIntervalForResource = 22;
             options.HTTPMaximumConnectionsPerHost = 1;
             _session = [NSURLSession sessionWithConfiguration:options delegate:self delegateQueue:nil];

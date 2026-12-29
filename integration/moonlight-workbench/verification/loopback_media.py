@@ -6,6 +6,9 @@ root = Path(__file__).resolve().parents[3]
 parser = argparse.ArgumentParser()
 parser.add_argument('executable', type=Path)
 parser.add_argument('--ms', type=int, default=45000)
+parser.add_argument('--true-color', action='store_true', help='Request full chroma and report the actual decoded format')
+parser.add_argument('--windows-net', action='store_true', help='Use the two app relays in the Windows network test')
+parser.add_argument('--tsnet', action='store_true', help='Only with the isolated Go transport fixture and a verification client')
 parser.add_argument('--stage', type=Path, default=root/'tools/sunshine-jrc-stage-live-desktop')
 parser.add_argument('--start-format', choices=('720p30','720p60','1080p30','1080p60','1440p30','1440p60'),
                     default='1440p60', help='Initial negotiated mode for live changes')
@@ -29,13 +32,23 @@ env = dict(os.environ, JRC_WORKBENCH_VERIFY_DIR=str(work), JRC_WORKBENCH_VERIFY_
            JRC_WORKBENCH_VERIFY_QUALITY=args.start_format, JRC_WORKBENCH_SOAK_MS=str(args.ms),
            JRC_WORKBENCH_VERIFY_MBPS='32', LOCALAPPDATA=str(work/'local'),
            APPDATA=str(work/'local'), QT_MEDIA_BACKEND='windows')
-for mode in ('CLEAN','PACKET_LOSS','LIVE_FORMAT','WIDE','DUAL'):
+for mode in ('CLEAN','PACKET_LOSS','LIVE_FORMAT','WIDE','DUAL','TSNET','WINDOWS_NET'):
     env.pop('JRC_WORKBENCH_VERIFY_'+mode,None)
+if args.windows_net:
+    assert args.clean and not args.tsnet and os.environ.get('GR_WINDOWS_MEDIA') == '1'
+    env['JRC_WORKBENCH_VERIFY_WINDOWS_NET']='1'
+if args.tsnet:
+    assert args.clean and os.environ.get('GR_PRIVATE_MEDIA') == '1'
+    env['JRC_WORKBENCH_VERIFY_TSNET']='1'
 if args.clean or args.packet_loss:
     assert not args.wide and not args.dual
     if args.packet_loss: assert args.ms >= 90000, 'Allow time to recover after the final burst'
     env['JRC_WORKBENCH_VERIFY_'+('CLEAN' if args.clean else 'PACKET_LOSS')]='1'
 if args.wide: env['JRC_WORKBENCH_VERIFY_WIDE']='1'
+env.pop('JRC_WORKBENCH_VERIFY_FULL_CHROMA',None)
+if args.true_color:
+    assert args.clean and not args.live_format
+    env['JRC_WORKBENCH_VERIFY_FULL_CHROMA']='1'
 if args.live_format:
     assert not args.wide and not args.dual and args.ms >= 45000
     env['JRC_WORKBENCH_VERIFY_LIVE_FORMAT']='1'
@@ -63,12 +76,10 @@ with hostlog.open('wb') as log, clientlog.open('wb') as out:
             if host.poll() is not None or time.monotonic()-start > 90:
                 raise RuntimeError('Host startup failed: '+report()[-700:])
             time.sleep(.25)
-        if args.live_format:
-            # Keep the viewer off the source desktop to avoid visual feedback.
-            from isolated_player import PrivatePlayer
-            player = PrivatePlayer(client,work,env,out)
-        else:
-            player = subprocess.Popen([str(client)],cwd=work,env=env,stdout=out,stderr=out)
+        # The viewer never receives focus or appears in its own capture,
+        # including during prolonged high-bandwidth and packet-loss runs.
+        from isolated_player import PrivatePlayer
+        player = PrivatePlayer(client,work,env,out)
         print('Watch-only client started', flush=True)
         start = time.monotonic()
         approved = False

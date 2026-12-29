@@ -10,12 +10,13 @@ def apply(files, stock, edit):
     directory = 'Limelight/ViewControllers'
     main = f'{directory}/MainFrameViewController.m'
     for name in ('JavaRemoteWorkbenchHosts.inc', 'JavaRemoteWorkbenchView.inc',
-                 'JavaRemoteWorkbenchQuality.inc'):
+                 'JavaRemoteWorkbenchQuality.inc', 'JavaRemoteViewportRaster.h'):
         files[f'{directory}/{name}'] = (HERE / name).read_text(encoding='utf-8')
     files['Limelight/JavaRemoteDeviceButton.inc'] = (HERE / 'JavaRemoteDeviceButton.inc').read_text(encoding='utf-8')
 
     edit(main, '@implementation MainFrameViewController {', '''#if !TARGET_OS_TV
 #include "JavaRemoteWorkbenchView.inc"
+#include "JavaRemoteViewportRaster.h"
 @interface MainFrameViewController () <JRWorkbenchDelegate>
 @end
 #endif
@@ -37,6 +38,13 @@ def apply(files, stock, edit):
 
     edit(main, '    [super viewDidAppear:animated];', """    [super viewDidAppear:animated];
 #if TARGET_OS_SIMULATOR && !TARGET_OS_TV
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"-grPrivateNetworkFixture"] && !_jrcAccount)
+        GRRunNetworkFixture();
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"-grPadFixture"]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (!self->_jrcAccount) [self->_jrcPadLink runLinkFixture];
+        });
+    }
     if ([NSProcessInfo.processInfo.arguments containsObject:@"-jrShowQuality"] && !self.presentedViewController)
         [self jrcShowQuality];
 #endif""")

@@ -1,9 +1,17 @@
 #define JR_LAYOUT_TEST 1
 #import "../JavaRemoteDesktop.h"
+#import "../JavaRemoteHEVC444.inc"
 #include <assert.h>
 #include <stdio.h>
 int main(void) {
     @autoreleasepool {
+        CMVideoFormatDescriptionRef fixture=GRCreate444Description(GR444Sample());
+        assert(fixture);
+        CFRelease(fixture);
+        assert(!GRCreate444Description([NSData data]));
+        assert(GRFullChroma(kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange));
+        assert(!GRFullChroma(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange));
+        puts("PASS HEVC 2K 4:4:4 parameters and output chroma gate");
         NSString *a = @"18446744073709551615", *b = @"9007199254741011";
         NSDictionary *first = @{@"id":@"one",@"name":@"left",@"x":@(-2560),@"y":@0,
             @"width":@2560,@"height":@1440,@"screenKey":a};
@@ -41,11 +49,21 @@ int main(void) {
         assert([JRDisplayKey(screens,@"two") isEqual:b]);
         assert(CGSizeEqualToSize(JRStreamRaster(screens,size,b),size));
         assert(CGSizeEqualToSize(JRStreamRaster(screens,size,nil),CGSizeMake(5120,1440)));
+        assert(JRCanShowBoth(screens, [screens copy]));
+        assert(!JRCanShowBoth(screens, @[first]));
+        assert(!JRCanShowBoth(screens, (@[second,first])));
+        assert(!JRCanShowBoth(screens, (@[first,second,first])));
+        assert(!JRCanShowBoth(tablet, tablet));
+        assert(CGSizeEqualToSize(JRLimitRaster(JRRaster(screens,size),YES),CGSizeMake(5120,1440)));
+        assert(CGSizeEqualToSize(JRLimitRaster(JRRaster(screens,size),NO),CGSizeMake(4096,1152)));
+        assert(CGSizeEqualToSize(JRLimitRaster(CGSizeMake(1440,5120),NO),CGSizeMake(1152,4096)));
+        puts("PASS dual-screen approval, two 2K panels and narrow-codec fallback");
         assert(!JRDisplayKey(@[first],@"one"));
         assert(!JRDisplayKey(screens,@"absent"));
         for (NSString *value in @[a,@"-1",@"01",@"0",@"18446744073709551616",@"2&mode=1"]) {
             second[@"screenKey"] = value;
             assert(!JRDisplayKey(screens,nil));
+            assert(!JRCanShowBoth(screens,screens));
         }
         [second removeObjectForKey:@"screenKey"];
         assert(!JRDisplayKey(screens,nil));

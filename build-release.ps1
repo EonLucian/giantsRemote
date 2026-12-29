@@ -5,23 +5,35 @@
     .\build-release.ps1
 .EXAMPLE
     .\build-release.ps1 -WorkbenchDirectory .\build\client -SunshineDirectory .\build\sunshine
+.EXAMPLE
+    .\build-release.ps1 -EnableDeviceUpdates
+    Embed only the update verification key and version. No offer is published.
+.EXAMPLE
+    .\build-release.ps1 -PublishToDevices
+    Sign and stage this build as an update on this PC for authorized devices.
 #>
 [CmdletBinding()]
 param(
     [string]$WorkbenchDirectory,
     [string]$SunshineDirectory,
+    [string]$ReviewedVddArchive,
+    [switch]$EnableDeviceUpdates,
     [switch]$PublishToDevices
 )
 
 $ErrorActionPreference = 'Stop'
 $build = [IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot 'build'))
 if ($build.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Expected a local build directory.' }
+$withUpdates = $EnableDeviceUpdates -or $PublishToDevices
+$oldInfo = $env:GIANTSREMOTE_RELEASE_INFO
+$signer = $null
 $stage = Join-Path $build.FullName ('release-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
     $buildArgs = @{} + $PSBoundParameters
     $buildArgs.Remove('PublishToDevices')
-    if ($PublishToDevices) {
+    $buildArgs.Remove('EnableDeviceUpdates')
+    if ($withUpdates) {
         . (Join-Path $PSScriptRoot 'packaging/DeviceRelease.ps1')
         $signer = Open-DeviceReleaseSigner
         $version = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss',[Globalization.CultureInfo]::InvariantCulture)
@@ -36,8 +48,8 @@ try {
         Publish-DeviceRelease $signer $version (Join-Path $PSScriptRoot 'dist/giantsRemote-Windows-x64.exe')
     }
 } finally {
-    if ($PublishToDevices) {
-        $env:GIANTSREMOTE_RELEASE_INFO = $null
+    if ($withUpdates) {
+        $env:GIANTSREMOTE_RELEASE_INFO = $oldInfo
         if ($signer) { $signer.Dispose() }
     }
     # Only remove this invocation's fresh app image, never an input or a release.

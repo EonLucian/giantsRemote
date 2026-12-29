@@ -82,6 +82,25 @@ Copy-Item -LiteralPath (Join-Path $source 'LICENSE') -Destination (Join-Path $de
 $exe = Join-Path $destination 'giantsRemoteClient.exe'
 & (Join-Path $qt 'windeployqt.exe') --verbose 0 --release --no-compiler-runtime --no-ffmpeg --qmldir (Join-Path $source 'app/workbench') --qmldir (Join-Path $source 'app/gui') $exe
 if ($LASTEXITCODE -ne 0) { throw 'Qt runtime deployment failed.' }
+# The workbench imports Basic, and the upstream launcher explicitly sets
+# Material. Keep native dialogs. Other style plugins and design-time type
+# descriptions aren't needed by either runtime.
+$controls = Join-Path $destination 'qml\QtQuick\Controls'
+foreach ($style in 'FluentWinUI3','Fusion','Imagine','Universal','Windows') {
+    $folder = Join-Path $controls $style
+    if (Test-Path -LiteralPath $folder) {
+        $actual = (Resolve-Path -LiteralPath $folder).ProviderPath
+        if ($actual -ne $folder -or [IO.Path]::GetDirectoryName($actual) -ne $controls -or
+            ((Get-Item -LiteralPath $folder).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe Qt staging path.' }
+        Remove-Item -LiteralPath $folder -Recurse -Force
+    }
+    foreach ($suffix in '.dll','StyleImpl.dll') {
+        $module = Join-Path $destination ("Qt6QuickControls2" + $style + $suffix)
+        if (Test-Path -LiteralPath $module) { Remove-Item -LiteralPath $module -Force }
+    }
+}
+Get-ChildItem -LiteralPath (Join-Path $destination 'qml') -Recurse -File -Filter '*.qmltypes' |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName }
 # windeployqt omits Qt's OpenSSL plugin on Windows even with the paired
 # client's libssl and libcrypto present. Ship the matching SDK plugin so
 # mutual TLS uses the same libraries as the existing desktop identity.

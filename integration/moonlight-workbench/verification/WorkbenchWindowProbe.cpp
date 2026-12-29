@@ -28,6 +28,41 @@ extern "C" {
 }
 bool publishWorkbenchFrame(const AVFrame* frame);
 
+static bool verify444(WorkbenchChannel& channel) {
+    for(const bool ten : {false,true}){
+        auto* f=av_frame_alloc();if(!f)return false;
+        f->width=128;f->height=64;f->format=ten?AV_PIX_FMT_YUV444P10LE:AV_PIX_FMT_YUV444P;
+        f->color_range=AVCOL_RANGE_JPEG;f->colorspace=AVCOL_SPC_BT709;
+        bool ok=av_frame_get_buffer(f,64)>=0;
+        // Adjacent one-pixel columns have the same luma and opposite Cb.
+        // Converting via a 4:2:0 intermediate would erase the entire pattern.
+        if(ok){
+            for(int plane=0;plane<3;plane++)for(int y=0;y<f->height;y++){
+                auto* line=f->data[plane]+y*f->linesize[plane];
+                for(int x=0;x<f->width;x++){
+                    int value=plane!=1?128:(x%2?180:76);
+                    if(ten)reinterpret_cast<uint16_t*>(line)[x]=uint16_t(value*4);
+                    else line[x]=uint8_t(value);
+                }
+            }
+            ok=publishWorkbenchFrame(f);
+        }
+        av_frame_free(&f);
+        if(!ok)return false;
+        auto store=FrameStore::attach(FrameStore::name(channel.key(),channel.frameSpecification()));
+        if(!store)return false;
+        auto lease=store->latest();
+        if(!lease || lease->layout().chroma!=444 || lease->layout().depth!=(ten?10:8) ||
+           lease->layout().format!=FrameStore::Bgra || lease->layout().hardware)return false;
+        for(int y:{0,31,63})for(int x=0;x<128;x++){
+            auto* p=lease->data()+y*lease->layout().strides[0]+x*4;
+            if((x%2?p[0]<209:p[0]>47)||p[2]<124||p[2]>132||p[3]!=255)return false;
+        }
+    }
+    qInfo("PASS 4:4:4 decoded 8/10-bit single-pixel chroma, both edges and surface renegotiation");
+    return true;
+}
+
 static bool verifyFrameRemapping(WorkbenchChannel& channel) {
     auto publish=[&](int width, int crop, AVColorSpace space){
         AVFrame* frame=av_frame_alloc();
@@ -177,7 +212,7 @@ static int textureFixture(WorkbenchChannel& channel) {
 // One synthetic 2K/60 producer. It never creates a network connection or injects host input.
 int runWorkbenchViewerFixture(){
     WorkbenchChannel channel;if(!channel.attach())return 2;
-    if(!verifyTextPolicy()||!verifyFrameRemapping(channel))return 5;
+    if(!verifyTextPolicy()||!verify444(channel)||!verifyFrameRemapping(channel))return 5;
     if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_TEXTURE"))return textureFixture(channel);
     const bool route = qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_ROUTE");
     const auto choice = qEnvironmentVariable("JRC_WORKBENCH_SCREEN");

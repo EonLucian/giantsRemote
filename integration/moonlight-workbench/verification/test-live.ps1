@@ -29,6 +29,10 @@ if errorlevel 1 exit /b 1
 cl /nologo /MD /utf-8 /std:c++17 /Zc:__cplusplus /permissive- /O1 /EHsc /DWIN32 /DWIN64 /DUNICODE /D_UNICODE /DQT_NO_DEBUG /DNDEBUG /I"$qt\include" /I"$qt\include\QtCore" "$PSScriptRoot\LiveRateTest.cpp" /link /LIBPATH:"$qt\lib" Qt6Core.lib
 if errorlevel 1 exit /b 1
 LiveRateTest.exe
+if errorlevel 1 exit /b 1
+cl /nologo /MD /utf-8 /std:c++17 /O1 /EHsc /permissive- "$PSScriptRoot\FrameTimingRegression.cpp"
+if errorlevel 1 exit /b 1
+FrameTimingRegression.exe
 exit /b %ERRORLEVEL%
 "@
 [IO.File]::WriteAllText($runner,$build,[Text.Encoding]::Default)

@@ -64,6 +64,15 @@ final class VirtualDisplayBroker implements AutoCloseable {
         }
     }
 
+    static final String BUNDLED_DRIVER = "drivers/VirtualDisplayDriver-x64.Driver.Only.zip";
+
+    // Only called by the Windows local settings / local interactive helper.
+    static String importBundledDriver() throws IOException {
+        var app = SunshineRecovery.AppImage.locate();
+        app.requireMainProcess();
+        return importDriver(app.launcher().getParent().resolve(BUNDLED_DRIVER));
+    }
+
     static String importDriver(Path archive) throws IOException {
         if (!NativeDisplays.supportsPlatform()) throw new IOException("超级屏需要 Windows x64。");
         var current = VirtualDisplayPackage.inspect();
@@ -105,10 +114,13 @@ final class VirtualDisplayBroker implements AutoCloseable {
     @Override public synchronized void close() throws IOException {
         if (closed) return;
         channel.cancel();
+        // On timeout or an unknown wait result, retain the handle for a later check.
+        if (WIN.WaitForSingleObject(worker, REMOVE_TIMEOUT) != 0) {
+            throw new IOException("超级屏助手尚未确认退出，稍后重新检查。");
+        }
         try {
             var exitCode = new IntByReference();
-            if (WIN.WaitForSingleObject(worker, REMOVE_TIMEOUT) != 0
-                    || WIN.GetExitCodeProcess(worker, exitCode) == 0 || exitCode.getValue() != 0) {
+            if (WIN.GetExitCodeProcess(worker, exitCode) == 0 || exitCode.getValue() != 0) {
                 throw new IOException("超级屏助手未确认设备回收和原显示布局。");
             }
         } finally {
@@ -122,7 +134,7 @@ final class VirtualDisplayBroker implements AutoCloseable {
     static int runHelper(String[] args) {
         if (!NativeDisplays.supportsPlatform() || args.length == 0) return 1;
         boolean staging = STAGE_OPTION.equals(args[0]);
-        if (staging ? args.length != 5 : !OPTION.equals(args[0]) || !(args.length == 4 || args.length == 5 && "tablet".equals(args[4]))) return 1;
+        if (staging ? args.length != 5 : !OPTION.equals(args[0]) || !(args.length == 4 || args.length == 5)) return 1;
         try {
             var expected = new SunshineRecovery.Owner(Long.parseLong(args[1]), Long.parseLong(args[2]));
             Path launcher = SunshineRecovery.AppImage.locate().launcher();
@@ -193,7 +205,11 @@ final class VirtualDisplayBroker implements AutoCloseable {
         if (initialized < 0) throw new IOException("无法初始化 Windows 权限确认。");
         String command = (driverSource == null ? OPTION : STAGE_OPTION) + " " + owner.pid() + " " + owner.started() + " " + token;
         if (driverSource != null) command += " \"" + driverSource + "\"";
-        else if ("tablet".equals(preset)) command += " tablet";
+        else {
+            Win32DisplayTopology.Mode.superScreen(preset);
+            // The parser accepts only known tokens or bounded decimal dimensions.
+            if (!"wide".equals(preset)) command += " " + preset;
+        }
         try (var request = new Memory(112); var verb = wide("runas"); var file = wide(launcher.toString());
                 var arguments = wide(command);
                 var directory = wide(launcher.getParent().toString())) {

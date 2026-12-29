@@ -1,8 +1,10 @@
 // The account provider owns authorization and the list of visible hosts.
 // A device tap changes selection. Only the primary action starts streaming.
+#import "../JavaRemoteNetwork.h"
 @protocol JRWorkbenchDelegate <HostCallback>
+- (void)jrcNetworkOptions;
 - (void)jrcAccountAction;
-- (void)jrcSignIn:(NSArray<UITextField *> *)fields remember:(BOOL)remember;
+- (void)jrcSignIn;
 - (void)jrcSyncPeers;
 - (void)jrcForgetHost:(TemporaryHost *)host;
 - (void)jrcShowQuality;
@@ -11,6 +13,7 @@
 - (void)jrcBrowseFilesOn:(TemporaryHost *)host;
 - (void)jrcOpenInbox;
 - (void)jrcSelectionChanged;
+- (void)jrcPadLink:(BOOL)assist;
 @end
 
 static UIImage *JRWorkbenchIcon(NSString *name) {
@@ -128,6 +131,8 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
 - (BOOL)isSelected:(TemporaryHost *)host;
 - (NSString *)currentIdentifier;
 - (void)showInboxStatus:(NSString *)status;
+- (void)showUpdate:(BOOL)available busy:(BOOL)busy;
+- (BOOL)canShareWorkbench;
 - (void)showHosts:(NSArray<TemporaryHost *> *)hosts account:(NSString *)name status:(NSString *)status;
 @end
 
@@ -144,9 +149,9 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     UILabel *_count;
     UISearchTextField *_search;
     UIButton *_login, *_submit, *_inbox;
-    UITextField *_username, *_password;
-    UISwitch *_remember;
     UIButton *_sync;
+    UIButton *_updates;
+    UIButton *_network;
     UIButton *_sidebarSettings;
     UIButton *_add;
     UIScrollView *_details;
@@ -201,7 +206,17 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     _inbox = JRWorkbenchButton(@"clipboard", @"文件收件箱", nil, NO, self, @selector(openInbox));
     _inbox.accessibilityIdentifier = @"workbenchInbox";
     _inbox.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-    UIStackView *sidebarBody = JRColumn(@[header, _login, _inbox, JRRule(), section, _search, _deviceRows, _sidebarSettings], 12);
+    _updates = JRWorkbenchButton(@"refresh-cw", @"更新", nil, NO, self, @selector(openPadUpdate));
+    _updates.accessibilityIdentifier = @"workbenchPadUpdate";
+    _updates.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    [self showUpdate:NO busy:NO];
+    UIButton *assist = JRWorkbenchButton(@"screen-share", @"允许电脑协助", nil, NO, self, @selector(openPadAssist));
+    assist.accessibilityIdentifier = @"workbenchPadAssist";
+    assist.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    _network = JRWorkbenchButton(@"wifi", @"异地连接", nil, NO, self, @selector(openNetwork));
+    _network.accessibilityIdentifier = @"workbenchNetwork";
+    _network.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    UIStackView *sidebarBody = JRColumn(@[header, _login, _network, _updates, assist, _inbox, JRRule(), section, _search, _deviceRows, _sidebarSettings], 8);
     _sidebarScroll = JRScroller(sidebarBody, 16, 540);
     [_sidebar addSubview:_sidebarScroll];
     _add = [[UIComputerView alloc] initForAddWithCallback:self];
@@ -209,6 +224,9 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
 
     _back = JRWorkbenchButton(@"chevron-right", nil, @"我的设备", NO, self, @selector(backToDevices));
     _back.imageView.transform = CGAffineTransformMakeScale(-1, 1);
+    _back.accessibilityIdentifier = @"workbenchBack";
+    _sync.accessibilityIdentifier = @"workbenchSync";
+    _sidebarSettings.accessibilityIdentifier = @"workbenchOpenQuality";
     UILabel *title = JRLabel(@"远程桌面", UIFontTextStyleTitle2, UIColor.labelColor);
     title.accessibilityTraits |= UIAccessibilityTraitHeader;
     title.numberOfLines = 1;
@@ -305,13 +323,21 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     _count.text = [NSString stringWithFormat:@"%lu", (unsigned long)_hosts.count];
     _sync.enabled = _account.length > 0;
     _inbox.hidden = !_account.length;
+    _network.hidden = !_account.length;
+    if (!_network.hidden) {
+        UIButtonConfiguration *style = _network.configuration;
+        style.title = GRNetworkTitle();
+        style.baseForegroundColor = UIColor.systemBlueColor;
+        _network.configuration = style;
+        _network.accessibilityLabel = style.title;
+    }
     _search.hidden = _hosts.count <= 5;
     if (_search.hidden) {
         [_search resignFirstResponder];
         _search.text = nil;
     }
     UIButtonConfiguration *account = _login.configuration;
-    account.title = _account.length ? _account : @"登录 giantsRemote";
+    account.title = _account.length ? _account : @"使用 Tailscale 登录";
     account.subtitle = _status;
     account.titlePadding = 4;
     account.titleLineBreakMode = NSLineBreakByTruncatingTail;
@@ -340,7 +366,8 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
         @(_current.state), @(_current.pairState), @(_current.serverCert.length > 0),
         @([defaults boolForKey:@"JRWatchOnly"]), @([defaults integerForKey:@"JRResolutionHeight"]),
         @([defaults integerForKey:@"JRFramerate"]), @([defaults boolForKey:@"JRAutoBitrate"]),
-        @([defaults doubleForKey:@"JRBitrateMbps"])];
+        @([defaults doubleForKey:@"JRBitrateMbps"]), @([defaults boolForKey:@"GRTrueColor"]),
+        _account.length ? GRNetworkTitle() : @""];
     if (![detail isEqualToArray:_detailSnapshot]) {
         _detailSnapshot = detail;
         [self renderDetails];
@@ -366,14 +393,13 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     }
     for (TemporaryHost *host in filtered) {
         UIComputerView *row = [[UIComputerView alloc] initWithComputer:host andCallback:self];
+        row.accessibilityIdentifier = @"workbenchSelect";
         row.selected = [host isEqual:_current];
         [_deviceRows addArrangedSubview:row];
     }
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
-    if (textField == _username) { [_password becomeFirstResponder]; return YES; }
-    if (textField == _password) { [self submitSignIn]; return YES; }
     [textField resignFirstResponder];
     TemporaryHost *first = self.filteredHosts.firstObject;
     if (first) [self hostClicked:first view:textField];
@@ -408,58 +434,31 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     _showDetails = YES;
     [self setNeedsLayout];
     [self layoutIfNeeded];
-    [_username becomeFirstResponder];
+    [self submitSignIn];
 }
 
 - (void)submitSignIn {
-    if (!_submit.enabled || _account.length || !_username || !_password) return;
-    [self endEditing:YES];
-    [self.delegate jrcSignIn:@[_username, _password] remember:_remember.on];
-}
-
-- (UITextField *)credentialField:(BOOL)password {
-    UITextField *field = [UITextField new];
-    field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    field.adjustsFontForContentSizeCategory = YES;
-    field.placeholder = password ? @"密码" : @"账号";
-    field.accessibilityLabel = field.placeholder;
-    field.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    field.autocorrectionType = UITextAutocorrectionTypeNo;
-    field.spellCheckingType = UITextSpellCheckingTypeNo;
-    field.secureTextEntry = password;
-    field.textContentType = password ? UITextContentTypePassword : UITextContentTypeUsername;
-    field.returnKeyType = password ? UIReturnKeyGo : UIReturnKeyNext;
-    field.delegate = self;
-    field.clearButtonMode = UITextFieldViewModeWhileEditing;
-    [field.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
-    [field setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    return field;
+    if (!_account.length && ![_status isEqual:@"正在登录…"]) [self.delegate jrcSignIn];
 }
 
 - (void)showSignIn {
-    if (!_username) {
-        _username = [self credentialField:NO];
-        _password = [self credentialField:YES];
-        _remember = [UISwitch new];
-        _remember.on = YES;
-        _remember.accessibilityLabel = @"下次自动登录";
-    }
-    UIStackView *fields = JRColumn(@[
-        JRRow(@[JRIconView(@"circle-user-round", 20), _username], 12), JRRule(),
-        JRRow(@[JRIconView(@"lock-keyhole", 20), _password], 12), JRRule(),
-        JRRow(@[JRLabel(@"下次自动登录", UIFontTextStyleBody, UIColor.labelColor), _remember], 12)
-    ], 4);
-    [fields.arrangedSubviews.lastObject.heightAnchor constraintGreaterThanOrEqualToConstant:46].active = YES;
-    fields.layoutMarginsRelativeArrangement = YES;
-    fields.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(4, 16, 4, 16);
-    fields.layer.cornerRadius = 16;
-    fields.layer.cornerCurve = kCACornerCurveContinuous;
-    fields.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-    [_body addArrangedSubview:fields];
-    _submit = JRWorkbenchButton(@"arrow-right", @"登录", @"登录", YES, self, @selector(submitSignIn));
+    _submit = JRWorkbenchButton(@"arrow-right", @"使用 Tailscale 登录", @"使用 Tailscale 登录", YES, self, @selector(submitSignIn));
+    _submit.enabled = ![_status isEqual:@"正在登录…"];
     [_body addArrangedSubview:_submit];
 }
 - (void)refresh { [self.delegate jrcSyncPeers]; }
+- (void)openNetwork { [self.delegate jrcNetworkOptions]; }
+- (void)openPadUpdate { [self.delegate jrcPadLink:NO]; }
+- (void)openPadAssist { [self.delegate jrcPadLink:YES]; }
+- (BOOL)canShareWorkbench { return _account.length && !_search.isFirstResponder; }
+- (void)showUpdate:(BOOL)available busy:(BOOL)busy {
+    UIButtonConfiguration *config = _updates.configuration;
+    config.title = busy ? @"正在检查…" : available ? @"有新版本" : @"更新";
+    config.baseForegroundColor = available ? UIColor.systemOrangeColor : UIColor.systemGreenColor;
+    config.showsActivityIndicator = busy;
+    _updates.configuration = config;
+    _updates.accessibilityLabel = config.title;
+}
 - (void)openSettings { [self.delegate jrcShowQuality]; }
 - (void)openInbox { [self.delegate jrcOpenInbox]; }
 
@@ -509,9 +508,7 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
 - (void)renderDetails {
     for (UIView *view in _body.arrangedSubviews) [view removeFromSuperview];
     if (_account.length) {
-        _username = _password = nil;
         _submit = nil;
-        _remember = nil;
     }
     BOOL online = _current && _current.state == StateOnline;
     NSString *title = _current ? _current.name : _account.length ? @"连接另一台电脑" : @"连接你的电脑";
@@ -545,19 +542,23 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
 
     if (!_current) {
         NSString *note = _account.length
-            ? @"在 Windows 上登录同一账号，并将两台设备接入同一 Tailscale 网络。也可以直接输入主机的 Tailscale IPv4 地址。"
-            : @"使用与 Windows 端相同的账号和密码登录。首次连接时，请添加电脑的 Tailscale 地址。";
+            ? @"打开电脑上的 giantsRemote，登录同一 Tailscale 账号，设备会自动出现。"
+            : @"在浏览器中授权 Tailscale，即可查找同一账号的电脑。无需安装独立客户端。";
         [_body addArrangedSubview:JRLabel(note, UIFontTextStyleBody, UIColor.secondaryLabelColor)];
         if (_account.length) {
-            [_body addArrangedSubview:JRWorkbenchButton(@"plus", @"添加设备", nil, YES, self, @selector(addHostClicked))];
+            BOOL ready=[GRNetworkSnapshot(NO)[@"state"] isEqual:@"running"];
+            if (!ready) [_body addArrangedSubview:JRWorkbenchButton(@"wifi", @"异地连接", nil, YES, self, @selector(openNetwork))];
+            [_body addArrangedSubview:JRWorkbenchButton(@"plus", @"手动添加设备", nil, ready, self, @selector(addHostClicked))];
         } else {
             [self showSignIn];
         }
     } else {
         if (!online) {
             NSString *hint = _current.state == StateOffline
-                ? @"请确认电脑已打开 giantsRemote，并检查两端的 Tailscale 连接。" : @"正在检查对方的连接状态。";
+                ? @"请确认电脑已打开 giantsRemote，并在“异地连接”中检查网络。" : @"正在检查对方的连接状态。";
             [_body addArrangedSubview:JRLabel(hint, UIFontTextStyleSubheadline, UIColor.secondaryLabelColor)];
+            if (_current.state == StateOffline)
+                [_body addArrangedSubview:JRWorkbenchButton(@"wifi", @"异地连接", nil, NO, self, @selector(openNetwork))];
         }
         NSString *auth = !online ? @"等待验证"
             : _current.pairState == PairStatePaired && _current.serverCert.length ? @"已配对" : @"连接时配对";
@@ -582,7 +583,7 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
         UIStackView *actions = _stackActions ? JRColumn(@[mode, connect], 12) : JRRow(@[mode, connect], 16);
         if (!_stackActions) actions.distribution = UIStackViewDistributionFillEqually;
         [_body addArrangedSubview:actions];
-        UIButton *screen = JRWorkbenchButton(@"monitor", @"超级屏 · iPad 4:3", nil, NO, self, @selector(openSuperScreen));
+        UIButton *screen = JRWorkbenchButton(@"monitor", @"超级屏 · 匹配当前窗口", nil, NO, self, @selector(openSuperScreen));
         screen.accessibilityIdentifier = @"workbenchSuperScreen";
         screen.accessibilityHint = @"连接前请求电脑创建适配 iPad 的扩展桌面。";
         screen.enabled = online;

@@ -35,13 +35,17 @@ final class DeviceUpdates implements AutoCloseable {
             } catch(GeneralSecurityException|IllegalArgumentException invalid){return null;}
         }
     }
-    private record Offer(Release release,String remote,long seen) {}
+    private record Offer(Release release,String remote,long seen,boolean delta) {}
     private final Path portable, publication;
     private final String original,current;
     private final PublicKey key;
     private Offer offer;
     private long nextPoll;
-    private record Package(Release release,Path path) {}
+    private record Package(Release release,Path path,List<UpdateBlocks.Part> parts) {
+        static Package inspect(Release release,Path path) throws IOException {
+            return new Package(release,path,UpdateBlocks.scan(path));
+        }
+    }
     private volatile Package published;
     private long checkingUntil;
     private boolean refreshing;
@@ -104,8 +108,8 @@ final class DeviceUpdates implements AutoCloseable {
                     var cache=publication.resolveSibling("windows.payload");
                     if(last!=null && last.release().equals(entry) && Files.isRegularFile(last.path(),LinkOption.NOFOLLOW_LINKS)
                             && Files.size(last.path())==entry.length())found=last;
-                    else if(matches(cache,entry))found=new Package(entry,cache);
-                    else if(matches(portable,entry))found=new Package(entry,portable);
+                    else if(matches(cache,entry))found=Package.inspect(entry,cache);
+                    else if(matches(portable,entry))found=Package.inspect(entry,portable);
                 }
             }catch(Exception unavailable){ /* A malformed manifest is never a source. */ }
             synchronized(this){
@@ -114,26 +118,38 @@ final class DeviceUpdates implements AutoCloseable {
                 published=found;
                 invalidPublication=present&&found==null;
                 if(offer!=null && offer.remote()==null && found==null)offer=null;
-                if(found!=null && !installed)consider(null,found.release());
+                if(found!=null && !installed)consider(null,found.release(),false);
             }
         });
     }
     void advertise(Map<String,Object> envelope) {
         var source=published;
-        if(!closed&&source!=null)envelope.put("windowsRelease",source.release().json());
+        if(!closed && source!=null) {
+            envelope.put("windowsRelease",source.release().json());
+            // Outside the signed v1 descriptor, inside the authenticated peer envelope.
+            envelope.put("windowsDelta",1);
+        }
     }
-    synchronized void observe(String remote,Object raw) {
+    void observe(String remote,Object raw) { observe(remote,raw,false); }
+    synchronized void observe(String remote,Object raw,boolean delta) {
         if(closed||installed||raw==null)return;
-        consider(remote,Release.verify(raw,key));
+        consider(remote,Release.verify(raw,key),delta);
     }
-    private void consider(String remote,Release release){
+    private void consider(String remote,Release release,boolean delta){
         long now=System.nanoTime();
         if(remote!=null && offer!=null && offer.remote()==null && offer.release().equals(release))return;
         if(release!=null && release.version().compareTo(current)>0 && (offer==null
                 ||now-offer.seen()>TimeUnit.SECONDS.toNanos(30)||release.version().compareTo(offer.release().version())>=0)){
             if(offer==null||!release.equals(offer.release()))message="";
-            offer=new Offer(release,remote,now);
+            offer=new Offer(release,remote,now,delta);
         }
+    }
+    byte[] binaryBlock(Map<String,Object> request)throws IOException {
+        var source=published;
+        if(closed||source==null||!source.release().digest().equals(request.get("digest"))||
+                !(request.get("offset") instanceof Long offset))throw new IOException("更新已失效。");
+        if(offset==-1)return UpdateBlocks.encode(source.parts());
+        return UpdateBlocks.read(source.path(),source.release().length(),source.parts(),offset);
     }
     Map<String,Object> chunk(Map<String,Object> request)throws IOException{
         var source=published;
@@ -158,6 +174,7 @@ final class DeviceUpdates implements AutoCloseable {
         boolean checking=!installed&&!downloading&&offer==null&&System.nanoTime()-checkingUntil<0;
         state.put("checking",checking);
         state.put("local",offer!=null && offer.remote()==null);
+        state.put("delta",offer!=null && offer.delta());
         if(offer!=null&&!installed) {
             state.put("digest",offer.release().digest());state.put("version",offer.release().label());
         }
@@ -166,12 +183,13 @@ final class DeviceUpdates implements AutoCloseable {
                 offer==null&&invalidPublication?"发布包缺失或签名不匹配，请检查发布文件。":
                 offer==null&&published!=null&&published.release().version().equals(current)?"已是最新发布版本。本机可向同账号设备提供更新。":
                 offer==null?"暂未发现更新。请确认发布电脑已打开 giantsRemote 并连接 Tailscale。":
-                "已验证版本签名 · "+((offer.release().length()+1048575)/1048576)+" MB");
+                "签名已验证 · 完整包 "+((offer.release().length()+1048575)/1048576)+" MB");
         return state;
     }
 
     interface Fetch { String block(String remote,String digest,long offset)throws IOException; }
-    synchronized void confirm(String digest,Fetch fetch)throws IOException {
+    void confirm(String digest,Fetch fetch)throws IOException { confirm(digest,fetch,null); }
+    synchronized void confirm(String digest,Fetch fetch,UpdateBlocks.Fetch binary)throws IOException {
         var pending=offer;
         if(closed||installed||downloading||pending==null||!pending.release().digest().equals(digest)||
                 System.nanoTime()-pending.seen()>TimeUnit.SECONDS.toNanos(30))
@@ -179,7 +197,7 @@ final class DeviceUpdates implements AutoCloseable {
         downloading=true;percent=0;
         worker.execute(()->{
             boolean done=false;
-            try {download(pending,fetch);done=true;}
+            try {download(pending,fetch,binary);done=true;}
             catch(Exception ignored){ /* Never send paths or details from the file system to the UI. */ }
             finally { synchronized(this) {
                 downloading=false;
@@ -201,10 +219,10 @@ final class DeviceUpdates implements AutoCloseable {
     Path verifiedRestart()throws IOException{
         var release=readManifest(receipt());
         if(release==null || release.version().compareTo(current)<=0 || !matches(portable,release))
-            throw new IOException("更新文件未通过校验，已停止自动重启。");
+            throw new IOException("更新文件未通过校验，已取消重启。");
         return portable;
     }
-    private void download(Offer pending,Fetch fetch)throws IOException{
+    private void download(Offer pending,Fetch fetch,UpdateBlocks.Fetch binary)throws IOException{
         var release=pending.release();
         // A build may have already replaced the launcher while this version
         // is still running. Confirming it needs no fetch and no second write.
@@ -226,6 +244,9 @@ final class DeviceUpdates implements AutoCloseable {
                     var out=Files.newOutputStream(stage,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)){
                     if(in.transferTo(out)!=release.length())throw new IOException();
                 }
+            } else if(pending.delta() && binary!=null) {
+                UpdateBlocks.assemble(portable,stage,release,pending.remote(),binary,
+                        bytes -> percent=(int)(bytes*99/release.length()));
             } else try(var out=Files.newOutputStream(stage,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)){
                 for(long pos=0;pos<release.length();pos+=BLOCK){
                     if(closed||Thread.currentThread().isInterrupted())throw new IOException();
@@ -234,12 +255,25 @@ final class DeviceUpdates implements AutoCloseable {
                     out.write(data);percent=(int)((pos+data.length)*99/release.length());
                 }
             }
-            if(!matches(stage,release)||!SunshineManagedProfile.digest(portable).equals(original))throw new IOException();
-            synchronized(this) {
-                if(closed||!portable.toRealPath().equals(portable))throw new IOException();
-                saveReceipt(release);
-                Files.move(stage,portable,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
-                installed=true;percent=100;
+            // A scanner or the launcher may briefly hold the EXE without
+            // delete sharing. Retry only access-denied atomic replacements,
+            // rechecking both versions without blocking the UI during waits.
+            for(int attempt=0;;attempt++) {
+                if(closed || !matches(stage,release) || !SunshineManagedProfile.digest(portable).equals(original))
+                    throw new IOException();
+                try {
+                    synchronized(this) {
+                        if(closed||!portable.toRealPath().equals(portable))throw new IOException();
+                        saveReceipt(release);
+                        Files.move(stage,portable,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+                        installed=true;percent=100;
+                    }
+                    break;
+                } catch(AccessDeniedException locked) {
+                    if(attempt>=4)throw locked;
+                    try {Thread.sleep(80L<<attempt);}
+                    catch(InterruptedException stopped){Thread.currentThread().interrupt();throw new java.io.InterruptedIOException();}
+                }
             }
         }finally{Files.deleteIfExists(stage);}
     }

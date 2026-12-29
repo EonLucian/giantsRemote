@@ -23,6 +23,8 @@ Rectangle {
     readonly property bool hasDevice: selection.accountId !== undefined
     readonly property var accountDevices: access.state.accountDevices || []
     readonly property bool localUnavailable: !!access.state.loggedIn && access.state.outgoing === false
+    readonly property bool canStartNetwork: localUnavailable && !access.state.helperUnavailable &&
+        ["STOPPED","LOGIN_REQUIRED","UNKNOWN"].indexOf(access.state.networkState) >= 0
     readonly property bool hostUnavailable: !!selection.accountId && !!selection.verified && selection.host === false
     readonly property bool localOnline: !!access.state.online
     readonly property bool starting: !!access.state.starting
@@ -41,10 +43,9 @@ Rectangle {
     readonly property bool updateActiveSession: inProgress || remoteSession.running || remoteSession.connected
         || !!access.state.receivingStream || transfers.pendingCount > 0 || !!filePairSerial
         || !!(access.state.superScreen && (access.state.superScreen.busy || access.state.superScreen.active))
-    property bool restartWhenInstalled: false
     property string updateNotice: ""
     function restartUpdatedApp() {
-        restartWhenInstalled = false
+        if (!updateInfo.installed || !updateSheet.visible || restartGuard.running) return
         if (updateActiveSession) {
             updateNotice = "新版已就绪。请在结束远控和文件传输后点击重启。"
             return
@@ -111,7 +112,14 @@ Rectangle {
     }
 
     ComputerModel { id: computers }
-    LocalAccess { id: access; objectName: "workbenchAccount" }
+    LocalAccess {
+        id: access
+        objectName: "workbenchAccount"
+        networkPeer: workbench.streamAddress || (workbench.selection.online ? workbench.selection.peerAddress || "" : "")
+    }
+    readonly property string networkPath: (access.state.paths || ({}))[access.networkPeer] || ""
+    readonly property string routeLabel: networkPath === "direct" ? "P2P 直连"
+        : networkPath === "peer" ? "设备中继" : networkPath === "derp" ? "DERP 中继" : "探测中"
     TransferWindow {
         id: transfers
         theme: uiTheme
@@ -122,10 +130,8 @@ Rectangle {
     Connections {
         target: access
         function onChanged() {
-            if (workbench.restartWhenInstalled && workbench.updateInfo.installed)
-                Qt.callLater(workbench.restartUpdatedApp)
-            if (!access.state.loggedIn || (!workbench.updateInfo.busy && !workbench.updateInfo.installed && !access.busy))
-                workbench.restartWhenInstalled = false
+            if (access.state.loggedIn !== undefined && !access.state.helperUnavailable)
+                tray.finishInitialLogin(!!access.state.loggedIn)
             if (updateSheet.visible && workbench.updateAvailable && !updateSheet.digest)
                 updateSheet.digest = workbench.updateInfo.digest
             const wasOnline = !!workbench.selection.online
@@ -215,6 +221,7 @@ Rectangle {
                     || ["on","starting","stopping"].indexOf(status.phase) >= 0
         }
         automatic: qualitySettingsStore.automatic
+        viaDerp: workbench.networkPath === "derp"
         objectName: "workbenchRemoteSession"
         onConnectionStarted: {
             recoveryGrace.stop()
@@ -252,6 +259,7 @@ Rectangle {
             services: peerServices
             transferWindow: transfers
             peerAddress: workbench.streamAddress
+            routeLabel: workbench.routeLabel
             peerId: workbench.activeAccountId
             theme: uiTheme
             hostName: workbench.activeHostName || "远程电脑"
@@ -278,6 +286,7 @@ Rectangle {
 
     Component.onCompleted: {
         tray.attach(workbench.Window.window)
+        tray.refreshSignIn()
         computers.initialize(ComputerManager)
         access.initialize()
         refreshSelection()
@@ -325,8 +334,13 @@ Rectangle {
         cancelPendingConnection()
     }
 
+    // Java and account/file operations retain the real Tailscale identity.
+    // Only the native Moonlight sockets use the app-owned loopback relay.
+    function mediaAddress(ip) {
+        return access.state.embedded && hostAddress(ip) ? "127" + ip.substring(3) : ip
+    }
     function accountDevice(peer) {
-        const native = peer.host === false ? {} : computers.workbenchDeviceAtAddress(peer.address,peer.port,peer.certificate || "")
+        const native = peer.host === false ? {} : computers.workbenchDeviceAtAddress(mediaAddress(peer.address),peer.port,peer.certificate || "")
         return Object.assign({},native,{accountId:peer.id,name:peer.name,peerAddress:peer.address,peerCertificate:peer.certificate || "",
             host:peer.host !== false, tabletFiles:peer.tabletFiles === true, verified:!!peer.online && !localUnavailable,
             address:peer.address+":"+peer.port, online:!!peer.online && peer.host !== false && !localUnavailable,
@@ -345,10 +359,10 @@ Rectangle {
         const now=Date.now()
         for(const peer of accountDevices) {
             if(!peer.online || peer.host === false || now-(discoveredAddresses[peer.id] || 0)<15000)continue
-            const native=computers.workbenchDeviceAtAddress(peer.address,peer.port,peer.certificate || "")
+            const native=computers.workbenchDeviceAtAddress(mediaAddress(peer.address),peer.port,peer.certificate || "")
             if(native.row !== undefined && native.online)continue
             discoveredAddresses[peer.id]=now
-            ComputerManager.addNewHostManually(peer.address+":"+peer.port)
+            ComputerManager.addNewHostManually(mediaAddress(peer.address)+":"+peer.port)
         }
     }
 
@@ -869,7 +883,7 @@ Rectangle {
                         Layout.topMargin: uiTheme.space16
                         visible: text !== ""
                         text: remoteSession.connected ? (remoteSession.minimized ? "远控窗口已最小化。" : "远控窗口已打开。")
-                            : workbench.localUnavailable ? (access.state.message || "正在检测 Tailscale…")
+                            : workbench.localUnavailable ? (access.state.networkNote || access.state.message || "正在检测 Tailscale…")
                             : detail.tablet ? "请让 giantsRemote 在 iPad 前台运行。可双向传输文件，暂不支持远控 iPad。"
                             : workbench.hostUnavailable ? "对方账号已验证，当前设备没有可用的桌面接收服务。"
                             : workbench.filePairSerial ? "正在连接设备…"
@@ -885,6 +899,25 @@ Rectangle {
                         visible: text !== "" && !addSheet.visible
                         text: workbench.notice
                         color: uiTheme.label
+                    }
+                    RowLayout {
+                        visible: workbench.canStartNetwork && !remoteSession.connected && !workbench.inProgress
+                        Layout.topMargin: uiTheme.space16
+                        Layout.fillWidth: true
+                        spacing: uiTheme.space12
+                        JRButton {
+                            theme: uiTheme
+                            objectName: "workbenchStartNetwork"
+                            primary: true
+                            text: access.state.networkBusy ? "正在连接…" : access.state.networkState === "LOGIN_REQUIRED"
+                                  ? "登录 Tailscale" : "连接 Tailscale"
+                            enabled: !access.busy && !access.state.networkBusy
+                            onClicked: access.request({command:"network-connect"})
+                        }
+                        Note {
+                            Layout.fillWidth: true
+                            text: access.state.networkAuto ? "已开启自动连接" : "正在等待网络授权。"
+                        }
                     }
 
                     ColumnLayout {
@@ -913,6 +946,13 @@ Rectangle {
                                  : !detail.online ? "等待验证"
                                  : workbench.selection.paired ? "账号已验证，设备已配对" : "账号已验证，连接时自动配对"
                             symbol: detail.shown ? "qrc:/jrc/icons/shield-check.svg" : "qrc:/jrc/icons/wifi.svg"
+                        }
+                        DetailLine {
+                            visible: detail.shown && detail.online
+                            title: "当前线路"
+                            value: workbench.routeLabel + (workbench.networkPath === "derp" || workbench.networkPath === "peer"
+                                    ? " · 可直连时自动切换" : "")
+                            symbol: "qrc:/jrc/icons/wifi.svg"
                         }
                         Rule {}
                     }
@@ -1146,6 +1186,13 @@ Rectangle {
         objectName: "workbenchUpdateSheet"
         property string digest: ""
         onOpened: postponeUpdate.forceActiveFocus(Qt.PopupFocusReason)
+        // Keep a second click on Download from accepting a fast local restart.
+        Timer { id: restartGuard; interval: 900 }
+        readonly property bool ready: !!workbench.updateInfo.installed
+        onReadyChanged: if (ready && visible) {
+            restartGuard.restart()
+            postponeUpdate.forceActiveFocus(Qt.PopupFocusReason)
+        }
         onClosed: digest = ""
         onVisibleChanged: if (visible && !access.state.loggedIn) close()
         readonly property bool canApply: workbench.updateAvailable && digest === workbench.updateInfo.digest
@@ -1153,7 +1200,7 @@ Rectangle {
             spacing: uiTheme.space12
             Heading {
                 Layout.fillWidth: true
-                text: updateSheet.canApply ? "是否更新 giantsRemote？" : "软件更新"
+                text: updateSheet.ready ? "新版已就绪" : updateSheet.canApply ? "下载新版 giantsRemote？" : "软件更新"
             }
             Note {
                 Layout.fillWidth: true
@@ -1162,13 +1209,16 @@ Rectangle {
             }
             Note {
                 Layout.fillWidth: true
-                text: workbench.updateNotice || workbench.updateInfo.message || "正在检查可用版本…"
+                text: workbench.updateNotice || (updateSheet.ready
+                    ? (workbench.updateActiveSession ? "请先结束远控或文件传输，再重启应用。" : "新版已通过校验。你可以现在重启应用，或下次打开时使用新版。")
+                    : workbench.updateInfo.message || "正在检查可用版本…")
             }
             Note {
                 Layout.fillWidth: true
                 visible: updateSheet.canApply
-                text: (workbench.updateInfo.local ? "将使用本机已验证的更新包。" : "将通过 Tailscale 下载并验证更新包。")
-                    + (workbench.updateActiveSession ? "当前任务会保留，完成后可手动重启。" : "安装完成后自动重启 giantsRemote。")
+                text: (workbench.updateInfo.local ? "将使用本机已验证的更新包。"
+                    : workbench.updateInfo.delta ? "将复用本机文件，只下载变化的部分。" : "将下载完整更新包。")
+                    + "更新完成后由你决定何时重启。"
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
@@ -1176,7 +1226,7 @@ Rectangle {
                 JRButton {
                     id: postponeUpdate
                     theme: uiTheme
-                    text: updateSheet.canApply ? "暂不更新" : "关闭"
+                    text: updateSheet.ready ? "稍后重启" : updateSheet.canApply ? "暂不更新" : workbench.updateInfo.busy ? "后台下载" : "关闭"
                     onClicked: updateSheet.close()
                 }
                 JRButton {
@@ -1192,8 +1242,8 @@ Rectangle {
                     theme: uiTheme
                     primary: true
                     visible: !!workbench.updateInfo.installed
-                    enabled: !workbench.updateActiveSession
-                    text: "立即重启"
+                    enabled: updateSheet.ready && !workbench.updateActiveSession && !restartGuard.running
+                    text: "立即重启应用"
                     onClicked: workbench.restartUpdatedApp()
                 }
                 JRButton {
@@ -1202,15 +1252,13 @@ Rectangle {
                     primary: true
                     visible: workbench.updateAvailable
                     enabled: !access.busy
-                    text: !updateSheet.canApply ? "查看新版" : workbench.updateActiveSession ? "更新，稍后重启" : "更新并重启"
+                    text: !updateSheet.canApply ? "查看新版" : workbench.updateInfo.local ? "确认更新" : "下载更新"
                     onClicked: {
                         if (!updateSheet.canApply) {
                             updateSheet.digest = workbench.updateInfo.digest
                         } else {
                             workbench.updateNotice = ""
-                            workbench.restartWhenInstalled = !workbench.updateActiveSession
                             if (!access.request({command:"install-update", digest:updateSheet.digest})) {
-                                workbench.restartWhenInstalled = false
                                 workbench.updateNotice = "未能开始更新，请重试。"
                             } else updateSheet.digest = ""
                         }
@@ -1327,6 +1375,7 @@ Rectangle {
                 theme: uiTheme
                 active: localAccessSheet.visible
                 access: workbench.accountAccess
+                startupTray: tray
                 onDone: localAccessSheet.close()
             }
         }
@@ -1368,68 +1417,14 @@ Rectangle {
                 Accessible.ignored: true
             }
             Heading {
-                text: "登录 giantsRemote"
+                text: "连接你的设备"
                 Layout.alignment: Qt.AlignHCenter
                 font.pixelSize: uiTheme.headingSize
             }
             Note {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                text: "首次使用时直接设置账号和密码。在其他电脑上使用相同的信息登录，即可同步设备。"
-            }
-            JRTextField {
-                id: accountName
-                objectName: "workbenchUsername"
-                theme: uiTheme
-                Layout.fillWidth: true
-                Layout.preferredHeight: uiTheme.rowHeight
-                placeholderText: "账号"
-                Accessible.name: placeholderText
-                maximumLength: 128
-                enabled: !access.busy
-                leftPadding: uiTheme.space40
-                onAccepted: accountPassword.forceActiveFocus(Qt.TabFocusReason)
-                JRIcon {
-                    anchors.left: parent.left
-                    anchors.leftMargin: uiTheme.space12
-                    anchors.verticalCenter: parent.verticalCenter
-                    theme: uiTheme
-                    source: "qrc:/jrc/icons/circle-user-round.svg"
-                    color: uiTheme.secondaryLabel
-                }
-            }
-            JRTextField {
-                id: accountPassword
-                objectName: "workbenchPassword"
-                theme: uiTheme
-                Layout.fillWidth: true
-                Layout.preferredHeight: uiTheme.rowHeight
-                placeholderText: "密码"
-                Accessible.name: placeholderText
-                maximumLength: 1024
-                echoMode: reveal.down ? TextInput.Normal : TextInput.Password
-                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                enabled: !access.busy
-                leftPadding: uiTheme.space40
-                rightPadding: reveal.width + uiTheme.space8
-                onAccepted: loginButton.login()
-                JRIcon {
-                    anchors.left: parent.left
-                    anchors.leftMargin: uiTheme.space12
-                    anchors.verticalCenter: parent.verticalCenter
-                    theme: uiTheme
-                    source: "qrc:/jrc/icons/lock-keyhole.svg"
-                    color: uiTheme.secondaryLabel
-                }
-                JRIconButton {
-                    id: reveal
-                    anchors.right: parent.right
-                    anchors.rightMargin: uiTheme.space4
-                    anchors.verticalCenter: parent.verticalCenter
-                    theme: uiTheme
-                    text: "按住显示密码"
-                    icon.source: down ? "qrc:/jrc/icons/eye-off.svg" : "qrc:/jrc/icons/eye.svg"
-                }
+                text: "使用同一 Tailscale 账号登录电脑和 iPad，验证后即可查看在线设备。"
             }
             JRButton {
                 id: loginButton
@@ -1438,21 +1433,19 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: uiTheme.rowHeight
                 primary: true
-                loading: access.busy
-                text: access.state.helperUnavailable ? "重试本机服务" : "登录并记住"
-                enabled: !access.busy && (!!access.state.helperUnavailable ||
-                                           (accountName.text.trim() !== "" && accountPassword.text !== ""))
+                loading: access.busy || !!access.state.networkBusy
+                text: access.state.helperUnavailable ? "重试本机服务" : access.state.networkBusy ? "正在连接…" : "使用 Tailscale 登录"
+                enabled: !access.busy && !access.state.networkBusy
                 function login() {
                     if (access.state.helperUnavailable) { access.retryNow(); return }
-                    if (enabled && access.request({ command: "login", username: accountName.text, password: accountPassword.text }))
-                        accountPassword.clear()
+                    if (enabled) access.request({ command: "login" })
                 }
                 onClicked: login()
             }
             Note {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                text: access.state.message || "登录信息会加密保存在本机。"
+                text: access.state.message || "首次登录会打开浏览器，无需安装独立客户端。"
                 maximumLineCount: 3
                 elide: Text.ElideRight
             }
@@ -1461,6 +1454,14 @@ Rectangle {
                 horizontalAlignment: Text.AlignHCenter
                 text: "Tailscale · " + (access.state.network || "正在检测")
                 font.pixelSize: uiTheme.captionSize
+            }
+            JRButton {
+                visible: tray.startsAtSignIn
+                theme: uiTheme
+                flat: true
+                text: "关闭 Windows 登录启动"
+                Layout.alignment: Qt.AlignHCenter
+                onClicked: tray.setStartAtSignIn(false)
             }
         }
     }
@@ -1472,6 +1473,7 @@ Rectangle {
         onOpened: {
             resolution.currentIndex = StreamingPreferences.height === 720 ? 0 : StreamingPreferences.height === 1440 ? 2 : 1
             refreshRate.currentIndex = Math.max(0, [30,60,90,144].indexOf(StreamingPreferences.fps))
+            streamColor.currentIndex = StreamingPreferences.enableHdr ? 2 : StreamingPreferences.enableYUV444 ? 1 : 0
             autoRate.checked = qualitySettingsStore.automatic
             bitrate.value = Math.min(100, Math.max(1, StreamingPreferences.bitrateKbps / 1000))
             resolution.forceActiveFocus(Qt.PopupFocusReason)
@@ -1504,6 +1506,18 @@ Rectangle {
             Rule {}
             JRSettingsRow {
                 theme: uiTheme
+                title: "色彩模式"
+                WorkbenchSelect {
+                    id: streamColor
+                    objectName: "workbenchColorMode"
+                    theme: uiTheme
+                    model: ["常规色彩", "4:4:4 真彩", "HDR"]
+                    Accessible.name: "色彩模式"
+                }
+            }
+            Rule {}
+            JRSettingsRow {
+                theme: uiTheme
                 title: autoRate.checked ? "起始码率（每屏）" : "目标码率"
                 Note { text: (autoRate.checked ? autoRate.startMbps : bitrate.value).toFixed(1) + " Mbps" }
             }
@@ -1530,7 +1544,7 @@ Rectangle {
                     readonly property real startMbps: StreamingPreferences.getDefaultBitrate(
                         [1280,1920,2560][Math.max(0,resolution.currentIndex)],
                         [720,1080,1440][Math.max(0,resolution.currentIndex)],
-                        [30,60,90,144][Math.max(0,refreshRate.currentIndex)], StreamingPreferences.enableYUV444) / 1000
+                        [30,60,90,144][Math.max(0,refreshRate.currentIndex)], streamColor.currentIndex === 1) / 1000
                 }
             }
             Rule {}
@@ -1561,6 +1575,8 @@ Rectangle {
                         StreamingPreferences.width = [1280, 1920, 2560][resolution.currentIndex]
                         StreamingPreferences.height = [720, 1080, 1440][resolution.currentIndex]
                         StreamingPreferences.fps = [30, 60, 90, 144][refreshRate.currentIndex]
+                        StreamingPreferences.enableYUV444 = streamColor.currentIndex === 1
+                        StreamingPreferences.enableHdr = streamColor.currentIndex === 2
                         qualitySettingsStore.automatic = autoRate.checked
                         StreamingPreferences.bitrateKbps = autoRate.checked ? StreamingPreferences.getDefaultBitrate(
                             StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps,

@@ -34,6 +34,9 @@
     _jrcRate.minimum = LiJavaRemoteMinimumRate();
     if (_jrcRate.automatic && self.streamConfig.jrRecovering)
         _jrcRate.target = MAX(_jrcRate.minimum, MIN(1000, self.streamConfig.jrResumeRate));
+    if (_jrcRateSupported)
+        _jrcRate.target = JRRouteStart(self.streamConfig.bitRate,_jrcRate.target,_jrcRate.minimum,
+            [GRNetworkKind(self.streamConfig.host) isEqual:@"derp"],_jrcRate.automatic);
     [self jrcSetBudget:self.streamConfig.bitRate];
     [self jrcBeginDesktop];
     if (!_jrcLayoutReady) [self jrcSendSessionMode];
@@ -433,6 +436,10 @@
             self.streamConfig.jrHostName ?: @"远程电脑", elapsed/3600, (elapsed/60)%60, elapsed%60];
     }
     NSDictionary *report = [self jrcDesktopReport];
+    // The node ignores direct paths and limits discovery probes to one
+    // group per authenticated peer every 45 seconds, even with the HUD off.
+    if (GRUseEmbedded() && _jrcReady && _jrcLayoutReady && !_jrcInactive)
+        GRWarmNetwork(self.streamConfig.host);
     [self jrcUpdateRate:report now:now rtt:measured ? (int)rtt : -1 jitter:measured ? (int)jitter : -1];
     [self jrcUpdatePrivacy:report[@"privacy"]];
     [self jrcUpdateClipboardUI:report];
@@ -442,7 +449,12 @@
     NSString *codec = nil;
     BOOL valid = [_streamMan jrcVideoStats:&stats codec:&codec] && stats.endTime > stats.startTime &&
                  now - stats.endTime < 3 && stats.totalFrames > 0;
-    if (codec.length) _jrcCodec = codec;
+    if (codec.length) {
+        BOOL full=[codec containsString:@"4:4:4"];
+        BOOL preferred=[NSUserDefaults.standardUserDefaults boolForKey:@"GRTrueColor"];
+        _jrcCodec = full || [codec isEqual:@"UNKNOWN"] ? codec :
+            [codec stringByAppendingString:preferred ? @" 4:2:0 · 已回退" : @" 4:2:0"];
+    }
     [self jrcUpdateLiveFormat:report];
     if (_jrcHUD.hidden) return;
     NSString *delay = measured ? [NSString stringWithFormat:@"%u ms", rtt] : @"—";
@@ -454,9 +466,10 @@
     _jrcHUDPrimary.text = (_jrcStats.on || [self jrcHUDPreview]) ? [NSString stringWithFormat:@"延迟 %@    接收 %@ FPS    目标 %@", delay, fps, bitrate] : @"网络不稳定，请降低码率";
     NSString *mode = _jrcRate.automatic && _jrcRateSupported ? [NSString stringWithFormat:@"自动 %.0f%%", _jrcRate.target / 10.0] : @"固定码率";
     _jrcHUDDetail.hidden = !_jrcStats.on && ![self jrcHUDPreview];
-    _jrcHUDDetail.text = [NSString stringWithFormat:@"波动 %@    丢帧 %@    FEC 恢复 %u 包 / 失败 %u 帧\n%d × %d    %u 包    %@",
+    _jrcHUDDetail.text = [NSString stringWithFormat:@"波动 %@    丢帧 %@    FEC 恢复 %u 包 / 失败 %u 帧\n%d × %d    %u 包    %@\n线路  %@    %@",
                           variation, lost, _jrcFecRecovered, _jrcFecFailed, self.streamConfig.width,
-                          self.streamConfig.height, _jrcVideoPackets, mode];
+                          self.streamConfig.height, _jrcVideoPackets, mode, GRNetworkLabel(self.streamConfig.host),
+                          JRLinkUnderPressure(&_jrcRate,now) ? @"网络波动" : _jrcCodec ?: @""];
 }
 
 - (UILabel *)jrcLabel:(NSString *)text style:(UIFontTextStyle)style {

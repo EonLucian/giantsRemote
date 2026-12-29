@@ -298,9 +298,20 @@ JRPopover {
                     Layout.fillWidth: true
                     theme: center.theme
                     Accessible.name: "色彩"
-                    model: ["常规色彩", "真彩", "HDR"]
+                      model: ["常规色彩", "4:4:4 真彩", "HDR"]
                     onActivated: index => currentIndex = index
                 }
+                  Text {
+                      Layout.fillWidth: true
+                      color: center.theme.secondaryLabel
+                      font.pixelSize: center.theme.captionSize
+                      wrapMode: Text.Wrap
+                      text: colorMode.currentIndex === 1 && center.colorChanged
+                            ? "真彩适合小字和彩色细线，需要更高带宽。重连后可查看实际采样。"
+                            : (center.session.frames.videoPath || "等待解码画面") +
+                              (StreamingPreferences.enableYUV444 && center.session.frames.chroma === 420
+                               ? "。本次未协商到 4:4:4。" : "")
+                  }
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.minimumHeight: center.theme.primaryHeight

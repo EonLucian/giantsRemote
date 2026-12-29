@@ -26,7 +26,7 @@ final class VirtualDisplaySession implements AutoCloseable {
     }
 
     static VirtualDisplaySession open(Win32DisplayTopology.Mode mode) throws IOException, InterruptedException {
-        if (!Win32DisplayTopology.Mode.QHD_60.equals(mode) && !Win32DisplayTopology.Mode.TABLET_60.equals(mode))
+        if (!mode.supportedSuperScreen())
             throw new IOException("不支持的超级屏模式。");
         var staged = VirtualDisplayPackage.inspect();
         if (staged.state() != VirtualDisplayPackage.State.REVIEWED) throw new IOException(staged.state().label);
@@ -36,8 +36,8 @@ final class VirtualDisplaySession implements AutoCloseable {
         if (baseline.stream().anyMatch(output -> output.adapter() == null || output.adapter().mttVdd())) {
             throw new IOException("现有显示器的设备身份无法确认。");
         }
-        try (var settings = mode.equals(Win32DisplayTopology.Mode.TABLET_60)
-                ? VirtualDisplayPackage.tabletSettings() : null) {
+        try (var settings = !mode.equals(Win32DisplayTopology.Mode.QHD_60)
+                ? VirtualDisplayPackage.tabletSettings(mode) : null) {
             return create(mode, staged, baseline);
         }
     }

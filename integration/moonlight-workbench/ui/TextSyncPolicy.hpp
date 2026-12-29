@@ -58,7 +58,10 @@ public:
     void remoteCopy(quint32 value) { reset(value); remoteFirst = true; }
     bool preferRemote(quint32 value) const { return remoteFirst && !changed(value); }
     bool pending(quint32 value) const { return requested && target == value; }
-    Action request(quint32 value) {
+    Action request(quint32 value, bool localFiles = false) {
+        // File transfer is explicit. A file clipboard cannot be uploaded by
+        // text/image sync, nor should it block a paste from the Windows host.
+        if (localFiles) { requested = false; return Action::Forward; }
         if (!changed(value) && !retry) return Action::Forward;
         requested = true;
         target = value;

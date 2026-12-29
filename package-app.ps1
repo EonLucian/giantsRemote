@@ -13,6 +13,7 @@ if ($clientBuild.verification -ne $false -or $clientBuild.clientSha256 -ne (Get-
 foreach ($relative in 'giantsRemote.exe','runtime\bin\javaw.exe','Client\giantsRemoteClient.exe','Sunshine\jrc-managed-build.json') {
     if (-not (Test-Path -LiteralPath (Join-Path $application $relative))) { throw "应用包缺少 $relative" }
 }
+& (Join-Path $PSScriptRoot 'packaging\Bundle-ReviewedVdd.ps1') -Application $application -CheckOnly
 $review = Join-Path $PSScriptRoot 'packaging/check_public.py'
 & python.exe -B $review --image $application
 if ($LASTEXITCODE -ne 0) { throw 'Package blocked. Rebuild from a clean application directory.' }
@@ -38,7 +39,13 @@ function Remove-VerifiedPackageStage {
 }
 $archive = Join-Path $stage 'payload.zip'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory($application,$archive,[IO.Compression.CompressionLevel]::Optimal,$false)
+# Modern PowerShell can spend more time during packaging without adding a
+# decompressor to the launcher. Windows PowerShell uses the legacy setting.
+$compression = [IO.Compression.CompressionLevel]::Optimal
+if ([Enum]::IsDefined([IO.Compression.CompressionLevel], 'SmallestSize')) {
+    $compression = [IO.Compression.CompressionLevel]::SmallestSize
+}
+[IO.Compression.ZipFile]::CreateFromDirectory($application,$archive,$compression,$false)
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 $inventory = Get-ChildItem -LiteralPath $application -Recurse -File | Sort-Object FullName | ForEach-Object {
     $relative = $_.FullName.Substring($application.Length + 1).Replace('\','/')

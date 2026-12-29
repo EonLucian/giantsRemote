@@ -59,6 +59,41 @@ class PublicationTests(unittest.TestCase):
         self.assertFalse(safe.problems)
         self.blocked("production.java", example, source=True)
 
+    def test_ipad_compiled_tsnet_constants_are_narrowly_scoped(self):
+        path = "Payload/giantsRemote.app/giantsRemote"
+        header = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01tailscale.com/tsnet\0giantsremote-ipad\0jrcNetworkOptions\0"
+        reserved = b"recv_rststream_100.115." + b"92.0/23block too small"
+        label = (b"apply-di" + b"sk-" + b"configip-forwarding-offavailable-versionAWS_EXECUTION_ENV"
+                 b"NotifyPeerChangesNotifyPeerPatchesnetfilterKind=%s")
+        compiled = header + reserved + b"\0" + label
+        review = Review()
+        review.inspect(path, compiled)
+        self.assertFalse(review.problems)
+        self.blocked("other/giantsRemote", compiled)
+        self.blocked(path, compiled, source=True)
+        self.blocked(path, compiled + reserved)
+        self.blocked(path, compiled + b"\000100.115." + b"92.0")
+        self.blocked(path, compiled + b"\000100.64." + b"9.2")
+        self.blocked(path, compiled + b"\0apply-di" + b"sk-" + b"x" * 40)
+        self.blocked(path, compiled + b"\0tskey-" + b"auth-" + b"x" * 40)
+        self.blocked(path, compiled.replace(b"configip", b"configzz"))
+
+    def test_private_windows_netstack_literals(self):
+        path="Network/giantsRemoteNetwork.exe"
+        head=b"MZ\0tailscale.com/tsnet\0giantsremote-windows\0X-GR-Bridge\0"
+        reserved=b"NTSTATUS 0x%08x100.115."+b"92.0/23block too small"
+        label=(b"apply-di"+b"sk-"+b"configip-forwarding-offavailable-versionAWS_EXECUTION_ENV"
+               b"NotifyPeerChangesNotifyPeerPatchesnetfilterKind=%s")
+        blob=head+reserved+b"\0"+label
+        review=Review()
+        review.inspect(path,blob)
+        self.assertFalse(review.problems)
+        self.blocked("other/giantsRemoteNetwork.exe",blob)
+        self.blocked(path,blob+reserved)
+        self.blocked(path,blob+b"\000100.64."+b"9.2")
+        self.blocked(path,blob+b"\0apply-di"+b"sk-"+b"y"*40)
+        self.blocked(path,blob+b"\0tskey-"+b"auth-"+b"y"*40)
+
     def test_redact_credentials(self):
         token = b"ghp_" + b"x" * 36
         self.blocked("file.ps1", token)

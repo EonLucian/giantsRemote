@@ -69,6 +69,15 @@ HELPER_CONSTANTS = {
     "253552c9ea534bbb919e9947383d46007ae18e6e857c2d6cd2b607a4dc151687",
 }
 
+# tsnet v1.104.7 on arm64. tsaddr.ChromeOSVMRange encodes a reserved
+# subnet. tsconst/health.go packs apply-disk-config next to unrelated
+# labels, resulting in the same 107-byte "sk-" match as the signed helper.
+# Review exactly these constants only in the native iPad executable.
+IPAD_CHROMEOS_RANGE = b"recv_rststream_100.115." + b"92.0/23block too small"
+# Windows amd64 embeds the same reviewed range next to an NTSTATUS label.
+WINDOWS_CHROMEOS_RANGE = b"NTSTATUS 0x%08x100.115." + b"92.0/23block too small"
+IPAD_DISK_LABEL = "253552c9ea534bbb919e9947383d46007ae18e6e857c2d6cd2b607a4dc151687"
+
 
 def git(*args, payload=None):
     # Never fetch private objects or substitute locally replaced history.
@@ -124,6 +133,13 @@ class Review:
         norm = name.replace("\\", "/")
         path = PurePosixPath(norm.casefold())
         # A harmless file may still disclose an address or credential in its name.
+        # No general ZIP exception: exact deployed bytes and path only, never source.
+        reviewed_driver = (not source and not nested and norm == "drivers/VirtualDisplayDriver-x64.Driver.Only.zip"
+                           and len(data) == 189381 and hashlib.sha256(data).hexdigest() ==
+                           "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066")
+        if reviewed_driver:
+            self.archive(io.BytesIO(data), source=False, nested=True)
+            return
         encoded = norm.encode()
         if CGNAT.search(encoded) or any(rule.search(encoded) for rule, _ in RULES):
             self.reject(name, "private filename")
@@ -155,11 +171,21 @@ class Review:
             text = data.decode("utf-16le", "replace").encode()
             binary = False
         if binary:
+            ipad_link = (not source and not nested and norm == "Payload/giantsRemote.app/giantsRemote" and
+                         data.startswith(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01") and
+                         b"tailscale.com/tsnet" in data and b"giantsremote-ipad" in data and
+                         b"jrcNetworkOptions" in data)
+            desktop_link = (not source and not nested and norm == "Network/giantsRemoteNetwork.exe" and
+                            data.startswith(b"MZ") and b"tailscale.com/tsnet" in data and
+                            b"giantsremote-windows" in data and b"X-GR-Bridge" in data)
             # Compiled constants can retain identifiers even after the source is clean.
             if b"100." in data or b"1\x000\x000\x00.\x00" in data:
-                values = CGNAT.findall(data)
-                if b"1\x000\x000\x00.\x00" in data:
-                    values.extend(CGNAT.findall(data.replace(b"\0", b"")))
+                addresses = data.replace(IPAD_CHROMEOS_RANGE, b" ", 1) if ipad_link else data
+                if desktop_link:
+                    addresses = addresses.replace(WINDOWS_CHROMEOS_RANGE, b" ", 1)
+                values = CGNAT.findall(addresses)
+                if b"1\x000\x000\x00.\x00" in addresses:
+                    values.extend(CGNAT.findall(addresses.replace(b"\0", b"")))
                 for ip in values:
                     if ip == b"100.64.0." + b"0":
                         continue
@@ -173,6 +199,12 @@ class Review:
             for match in RULES[1][0].finditer(data):
                 if (path.name == "network-helper.exe" and
                         hashlib.sha256(match.group()).hexdigest() in HELPER_CONSTANTS):
+                    continue
+                if (desktop_link and data[match.start()-13:match.start()].endswith(b"SSLKEYLOGFILE") and
+                        hashlib.sha256(match.group()).hexdigest() == "3cd9184270cfc955a1afa8fd205753cbd54efe3d0eabc99cd8c570b7e1113087"):
+                    continue
+                if ((ipad_link or desktop_link) and data[match.start()-8:match.start()] == b"apply-di" and
+                        hashlib.sha256(match.group()).hexdigest() == IPAD_DISK_LABEL):
                     continue
                 self.reject(name, "credential")
                 break

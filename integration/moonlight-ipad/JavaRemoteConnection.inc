@@ -10,6 +10,7 @@ static void JRDrainLocked(Connection *owner, BOOL started) {
     }
     // A failed LiStartConnection has already drained common.
     if (started) LiStopConnection();
+    if (GRUseEmbedded()) GRGoEnd();
     _callbacks = nil;
     renderer = nil;
 }

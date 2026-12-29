@@ -1,6 +1,6 @@
 // iPad-only MainFrameViewController methods. No write to Moonlight's global
 // host database or shortcuts. The authenticated account owns the entire list.
-- (NSString *)jrcAccountName { return _jrcAccount.name; }
+- (NSString *)jrcAccountName { return _jrcAccount ? @"Tailscale" : nil; }
 
 - (NSArray<TemporaryHost *> *)jrcAccountHosts {
     return _jrcHosts.allValues ?: @[];
@@ -8,8 +8,8 @@
 
 - (NSString *)jrcAccountStatus {
     if (_jrcAccountNote) return _jrcAccountNote;
-    if (!_jrcAccount) return @"未登录";
-    if (!_jrcHosts.count) return @"点“添加设备”，输入电脑的 Tailscale IPv4";
+    if (!_jrcAccount) return GRUseEmbedded() ? GRNetworkTitle() : @"未登录";
+    if (!_jrcHosts.count) return @"已通过 Tailscale 验证";
     NSUInteger count = 0;
     for (TemporaryHost *host in _jrcHosts.allValues) if (host.state == StateOnline) count++;
     if (count) return [NSString stringWithFormat:@"%lu 台设备在线", (unsigned long)count];
@@ -92,10 +92,14 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
 }
 
 - (void)jrcUseAccount:(JRCAccount *)account cache:(NSDictionary *)cache {
+    [_jrcPadLink stopSharing];
     [_jrcFileSheet invalidateTransfer];
     ++_jrcSaveGeneration;
     [_jrcSyncQueue cancelAllOperations];
     _jrcAccount = account;
+    ++_jrcNetworkGeneration;
+    _jrcNextCandidates=0;
+    _jrcPeerCursor=0;
     [self jrcStartReceiver];
     _jrcLastSave = nil;
     _jrcAccountNote = nil;
@@ -122,76 +126,91 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
     _jrcSyncQueue.maxConcurrentOperationCount = 4;
     UIApplication.sharedApplication.shortcutItems = @[];
     _jrcStorage = dispatch_queue_create("io.javaremote.ipad.account", DISPATCH_QUEUE_SERIAL);
-    _jrcAccountNote = @"正在恢复登录…";
-    NSData *certificate = [_clientCert copy];
-    dispatch_async(_jrcStorage, ^{
-        NSData *data = JRCRead(@"account");
-        NSDictionary *saved = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil] : nil;
-        JRCAccount *account = nil;
-        if ([saved isKindOfClass:NSDictionary.class] && certificate.length)
-            account = [[JRCAccount alloc] initWithName:saved[@"name"] key:saved[@"key"] certificate:certificate];
-        NSDictionary *cache = JRCLoadDevices(account);
-        dispatch_async(dispatch_get_main_queue(), ^{ [self jrcUseAccount:account cache:cache]; });
-    });
+    [self jrcUseAccount:nil cache:nil];
+    NSString *profile=[NSUserDefaults.standardUserDefaults stringForKey:@"GRTailProfileV2"];
+    if ([[NSUUID alloc] initWithUUIDString:profile ?: @""]) GRNetworkAccount(profile);
     __weak MainFrameViewController *weakSelf = self;
-    [NSTimer scheduledTimerWithTimeInterval:8 repeats:YES block:^(NSTimer *timer) {
+    NSTimer *poll=[NSTimer scheduledTimerWithTimeInterval:8 repeats:YES block:^(NSTimer *timer) {
         MainFrameViewController *controller = weakSelf;
         if (!controller) { [timer invalidate]; return; }
+        [controller->_jrcPadLink refreshIfNeeded];
         if (controller.viewIfLoaded.window && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
             [controller jrcSyncPeers];
     }];
+    poll.tolerance=0.75;
+    if (GRUseEmbedded()) [self jrcPollLogin:NO attempt:0];
 }
 
-- (void)jrcSignIn:(NSArray<UITextField *> *)fields remember:(BOOL)remember {
-    if (_jrcAccount || _selectedHost || _jrcAccountNote || fields.count != 2) return;
-    NSString *name = JRCNormalize(fields[0].text);
-    NSString *password = fields[1].text;
-    fields[1].text = @"";
-    if (!name || !password.length || password.length > 1024) {
-        [self jrcAccountMessage:@"请输入有效的账号和密码。"];
+- (void)jrcPollLogin:(BOOL)interactive attempt:(NSUInteger)attempt {
+    if (_jrcAccount || _jrcSigningOut || !GRUseEmbedded() || _background || _jrcAccountNote) return;
+    NSDictionary *state=GRNetworkSnapshot(interactive);
+    [self updateHosts];
+    if ([state[@"state"] isEqual:@"running"]) {
+        JRCAccount *account=[[JRCAccount alloc] initWithLogin:@{@"name":state[@"owner"] ?: @"",@"source":state[@"ip"] ?: @""}
+            certificate:_clientCert];
+        if (!account) return;
+        NSUInteger generation=_jrcNetworkGeneration;
+        _jrcAccountNote=@"正在登录…";
+        dispatch_async(_jrcStorage,^{
+            NSDictionary *cache=JRCLoadDevices(account);
+            dispatch_async(dispatch_get_main_queue(),^{
+                if (generation!=self->_jrcNetworkGeneration || self->_jrcSigningOut) return;
+                self->_jrcAccountNote=nil;
+                NSDictionary *live=GRNetworkSnapshot(NO);
+                if ([live[@"owner"] isEqual:account.name] && [live[@"ip"] isEqual:account.sourceIP])
+                    [self jrcUseAccount:account cache:cache];
+            });
+        });
         return;
     }
-    _jrcAccountNote = @"正在登录…";
-    [self updateHosts];
-    dispatch_async(_jrcStorage, ^{
-        NSData *key = JRCKey(name, password);
-        JRCAccount *account = [[JRCAccount alloc] initWithName:name key:key certificate:self->_clientCert];
-        NSData *data = remember && account ? [NSPropertyListSerialization dataWithPropertyList:@{@"name": name, @"key": key}
-                              format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil] : nil;
-        BOOL success = account && (!remember || data) && JRCWrite(@"account", data);
-        NSDictionary *cache = success ? JRCLoadDevices(account) : nil;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self->_jrcAccountNote = nil;
-            if (success) [self jrcUseAccount:account cache:cache];
-            else {
-                [self updateHosts];
-                [self jrcAccountMessage:@"登录失败，请确认钥匙串可用。"];
-            }
-        });
+    if (interactive && [state[@"url"] length] && !self.presentedViewController &&
+        UIApplication.sharedApplication.applicationState==UIApplicationStateActive) {
+        [self jrcOpenNetworkLogin:state[@"url"]];
+        return;
+    }
+    if ([state[@"state"] isEqual:@"error"]) {
+        if (interactive) [self jrcAccountMessage:@"内置网络无法启动。请检查网络和设备授权后重试。"];
+        return;
+    }
+    if (attempt>=15 || [state[@"state"] isEqual:@"approval"] || (!interactive && [state[@"state"] isEqual:@"login"])) return;
+    NSUInteger generation=_jrcNetworkGeneration;
+    __weak typeof(self) weakSelf=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        typeof(self) owner=weakSelf;
+        if (owner && generation==owner->_jrcNetworkGeneration) [owner jrcPollLogin:interactive attempt:attempt+1];
     });
+}
+
+- (void)jrcSignIn {
+    if (_jrcAccount || _selectedHost || _jrcAccountNote || self.presentedViewController || _jrcSigningOut) return;
+    if (@available(iOS 17.0,*)) {
+        if (!GRUseEmbedded() || [GRNetworkSnapshot(NO)[@"state"] isEqual:@"error"]) {
+            NSString *profile=[NSUserDefaults.standardUserDefaults stringForKey:@"GRTailProfileV2"];
+            if (![[NSUUID alloc] initWithUUIDString:profile ?: @""]) {
+                profile=NSUUID.UUID.UUIDString;
+                [NSUserDefaults.standardUserDefaults setObject:profile forKey:@"GRTailProfileV2"];
+            }
+            GRNetworkAccount(profile);
+        }
+        ++_jrcNetworkGeneration;
+        [self jrcPollLogin:YES attempt:0];
+    } else [self jrcAccountMessage:@"应用内网络需要 iPadOS 17 或以上版本。"];
 }
 
 - (void)jrcAccountAction {
     if (_selectedHost) return;
-    if (!_jrcAccount) { [_jrcWorkbench accountAction]; return; }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:_jrcAccount.name
-        message:@"退出后将清除本机的登录凭据。" preferredStyle:UIAlertControllerStyleAlert];
+    if (!_jrcAccount) { [self jrcSignIn]; return; }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Tailscale"
+        message:@"将断开内置网络并退出本机节点。下次需要重新授权。" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"退出登录" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         if (self->_jrcSigningOut || self->_selectedHost) return;
-        [self->_jrcFileSheet invalidateTransfer];
+        self->_jrcSigningOut=YES;
         [self->_jrcReceiver stop];
-        self->_jrcSigningOut = YES;
-        dispatch_async(self->_jrcStorage, ^{
-            BOOL ok = JRCWrite(@"account", nil);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                self->_jrcSigningOut = NO;
-                if (ok) [self jrcUseAccount:nil cache:nil];
-                else {
-                    [self jrcStartReceiver];
-                    [self jrcAccountMessage:@"钥匙串不可用，未能退出登录。"];
-                }
-            });
-        });
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"GRTailProfileV2"];
+        GRGoLogout();
+        GRNetworkAccount(nil);
+        self->_jrcSigningOut=NO;
+        [self jrcUseAccount:nil cache:nil];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -250,6 +269,9 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
     NSDictionary *old = _jrcRows[identifier];
     if ((!old || [old[@"removed"] boolValue]) && active >= 96) return;
     if (!restore && [old[@"removed"] boolValue]) return;
+    // Only a direct, signed reply for the still-current account and network
+    // can register a media endpoint. Never grant this to relayed directory rows.
+    GRRememberNetwork(peer[@"address"],peer[@"port"],data[@"networkPath"]);
     long long revision = [old[@"revision"] longLongValue];
     if (restore && [old[@"removed"] boolValue]) revision = MAX(JRCNow(), revision + 1);
     peer[@"revision"] = @(revision);
@@ -263,11 +285,37 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
 }
 
 - (void)jrcSyncPeers {
-    if (!_jrcAccount || _jrcSigningOut || _background || _selectedHost || !_jrcRows.count) return;
+    if (_jrcSigningOut || _background || _selectedHost) return;
+    if (!_jrcAccount) { if (GRUseEmbedded()) [self jrcPollLogin:NO attempt:15]; return; }
+    NSDictionary *current=GRNetworkSnapshot(NO);
+    if ([current[@"state"] isEqual:@"login"] || [current[@"state"] isEqual:@"approval"] ||
+        ([current[@"state"] isEqual:@"running"] && (![current[@"owner"] isEqual:_jrcAccount.name] ||
+        ![current[@"ip"] isEqual:_jrcAccount.sourceIP]))) {
+        [self jrcUseAccount:nil cache:nil]; return;
+    }
+    if (![current[@"state"] isEqual:@"running"]) { [_jrcVerified removeAllObjects]; [self jrcRefreshDevices]; return; }
     [self jrcRefreshDevices];
     JRCAccount *account = _jrcAccount;
+    NSUInteger generation = _jrcNetworkGeneration;
     NSArray *rows = JRCDevicePage(_jrcRows);
-    for (NSDictionary *row in _jrcRows.allValues) {
+    NSMutableArray *probes = [_jrcRows.allValues mutableCopy];
+    if (GRUseEmbedded()) {
+        NSDictionary *state = current;
+        if (![state[@"state"] isEqual:@"running"]) return;
+        NSArray *peers = [state[@"peers"] isKindOfClass:NSArray.class] ? state[@"peers"] : @[];
+        if (peers.count && CACurrentMediaTime() >= _jrcNextCandidates) {
+            _jrcNextCandidates = CACurrentMediaTime() + 24;
+            NSSet *known = [NSSet setWithArray:[probes valueForKey:@"address"]];
+            for (NSUInteger i=0, added=0; i<peers.count && added<6; ++i) {
+                NSString *ip = peers[_jrcPeerCursor++ % peers.count];
+                if (!JRCTailscale(ip) || [known containsObject:ip] || [_jrcPending containsObject:ip]) continue;
+                // Unknown online peers receive only a signed, empty hello before any identity exchange.
+                [probes addObject:@{@"address":ip,@"id":@""}];
+                ++added;
+            }
+        }
+    }
+    for (NSDictionary *row in probes) {
         NSString *address = row[@"address"];
         if ([_jrcPending containsObject:address] || [row[@"removed"] boolValue]) continue;
         [_jrcPending addObject:address];
@@ -279,7 +327,7 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
             NSDictionary *data = [account discover:address devices:rows verifiedAt:stamp
                 previous:row certificate:pin manual:NO error:&error];
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (account != self->_jrcAccount) return;
+                if (account != self->_jrcAccount || generation != self->_jrcNetworkGeneration) return;
                 [self->_jrcPending removeObject:address];
                 if (self->_selectedHost) return;
                 if (data) {
@@ -289,7 +337,7 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
                         [self->_jrcReceiver observe:data pin:pin];
                     [self jrcSaveDevices:NO];
                 }
-                if (!self->_jrcPending.count || data) [self jrcRefreshDevices];
+                if (!self->_jrcPending.count || (data && !stamp)) [self jrcRefreshDevices];
             });
         }];
     }
@@ -338,12 +386,14 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
     if (!_jrcAccount) { [self jrcAccountAction]; return; }
     if (_selectedHost || _jrcSigningOut || !host || _jrcHosts[host.uuid] != host) return;
     [_jrcFileSheet invalidateTransfer];
+    [_jrcPadLink stopSharing];
     _selectedHost = host;
     [self jrcCheckAddress:_jrcRows[host.uuid][@"address"] host:host];
 }
 
 - (void)jrcCheckAddress:(NSString *)address host:(TemporaryHost *)host {
     JRCAccount *account = _jrcAccount;
+    NSUInteger generation = _jrcNetworkGeneration;
     if (_jrcSigningOut) return;
     NSDictionary *peer = host ? [_jrcRows[host.uuid] copy] : nil;
     NSDate *stamp = host ? _jrcVerified[host.uuid] : nil;
@@ -354,7 +404,8 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
             NSDictionary *result = [account discover:address devices:@[] verifiedAt:stamp
                 previous:peer certificate:certificate manual:YES error:&error];
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (account != self->_jrcAccount || self->_selectedHost != host) { [self hideLoadingFrame:nil]; return; }
+                if (account != self->_jrcAccount || generation != self->_jrcNetworkGeneration ||
+                    self->_selectedHost != host) { [self hideLoadingFrame:nil]; return; }
                 NSString *identifier = result[@"self"][@"id"];
                 if (!result || (host && ![host.uuid isEqual:identifier])) {
                     [self pairFailed:error ?: @"设备身份已变化，请重新添加。"];

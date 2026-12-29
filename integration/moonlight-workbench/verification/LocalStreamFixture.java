@@ -68,6 +68,8 @@ public final class LocalStreamFixture {
     }
 
     private static void interact(SunshineBackend backend) throws Exception {
+        final String expected = "1".equals(System.getenv("JRC_WORKBENCH_VERIFY_WINDOWS_NET"))
+                ? "127.64.0.2" : "127.0.0.1";
         var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         for (String command; (command = input.readLine()) != null; ) {
             if (command.equals("stop")) return;
@@ -79,7 +81,7 @@ public final class LocalStreamFixture {
             if (command.startsWith("intent ") && command.length()==75) {
                 var intended = command.substring(7,71);
                 var pending = backend.devices().get(6,TimeUnit.SECONDS).pending();
-                if (pending.size()!=1 || !pending.get(0).address().equals("127.0.0.1") ||
+                if (pending.size()!=1 || !pending.get(0).address().equals(expected) ||
                         !pending.get(0).certificate().equals(intended)) {
                     System.out.println("REJECTED identity mismatch or not pending"); continue;
                 }
@@ -87,7 +89,7 @@ public final class LocalStreamFixture {
             }
             if (command.startsWith("pair ")) {
                 var state = backend.devices().get(8, TimeUnit.SECONDS);
-                if (state.pending().size() != 1 || !state.pending().get(0).address().equals("127.0.0.1")) {
+                if (state.pending().size() != 1 || !state.pending().get(0).address().equals(expected)) {
                     System.out.println("Pairing requires one loopback request in this disposable instance");
                     continue;
                 }
@@ -126,7 +128,8 @@ public final class LocalStreamFixture {
         marker.setBackground(screen.primary() ? new Color(15,64,205) : new Color(20,180,52));
         frame.add(marker);
         int[] frameCounter = {0};
-        Timer clock = new Timer(250, event -> marker.setText("  giantsRemote · 真实帧验证  " + ++frameCounter[0]));
+        // Supply fresh desktop damage even when the test machine is idle.
+        Timer clock = new Timer(16, event -> marker.setText("  giantsRemote · 真实帧验证  " + ++frameCounter[0]));
         frame.addWindowListener(new java.awt.event.WindowAdapter() {
             @Override public void windowClosed(java.awt.event.WindowEvent event) { clock.stop(); }
         });

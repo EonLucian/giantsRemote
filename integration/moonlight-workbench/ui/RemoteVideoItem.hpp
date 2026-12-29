@@ -258,7 +258,7 @@ private:
         if(down&&event->key()==Qt::Key_Q&&(effectiveMods&(Qt::ControlModifier|Qt::AltModifier|Qt::ShiftModifier))==(Qt::ControlModifier|Qt::AltModifier|Qt::ShiftModifier)){
             release();emit closeRequested();event->accept();return;
         }
-        // Consume both halves of a file paste even when Ctrl is released first.
+        // Consume both halves of a deferred text/image paste even if Ctrl is released first.
         // A held V must never enqueue additional copies or paste stale remote text.
         if(event->key()==Qt::Key_V && consumedPaste && (!down || event->isAutoRepeat())){
             if(!event->isAutoRepeat())consumedPaste=false;
@@ -267,8 +267,8 @@ private:
         if(!ready()){event->ignore();return;}
         if(down && !event->isAutoRepeat() && event->key()==Qt::Key_V) consumedPaste=false;
         if(!heldSystem && down && !event->isAutoRepeat() && event->key()==Qt::Key_V && !(peer && peer->preferRemotePaste())){
-            consumedPaste=event->modifiers()==Qt::ControlModifier && TransferBridge::hasFileClipboard();
-            if(consumedPaste){event->accept();emit pasteFilesRequested();return;}
+            // Ctrl+V is a remote key chord; local files use the Transfer window.
+            // A stale local file clipboard must never swallow a Windows paste.
             if (event->modifiers()==Qt::ControlModifier && peer) {
                 const auto decision=peer->preparePaste(pasteRevision);
                 if (decision!=PasteGuard::Action::Forward) {

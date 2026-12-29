@@ -13,6 +13,7 @@ def apply(files, stock, edit):
     crypto = 'Limelight/Crypto/CryptoManager.m'
 
     for name in ('JavaRemoteAccount.inc', 'JavaRemoteAccountProtocol.inc', 'JavaRemoteFileFlow.h',
+                 'JavaRemotePadLink.inc', 'JavaRemotePadLink.h', 'JavaRemotePadAssist.inc',
                  'JavaRemoteFileProtocol.h', 'JavaRemoteFileTransfer.inc', 'JavaRemoteFileSheet.inc',
                  'JavaRemoteFileFolder.inc', 'JavaRemoteFileDownload.inc', 'JavaRemoteFileReceiver.inc',
                  'JavaRemoteFileInbox.inc', 'JavaRemoteFileAccess.h', 'JavaRemoteFileBrowser.inc', 'JavaRemoteFileProof.h'):
@@ -20,7 +21,9 @@ def apply(files, stock, edit):
     header = 'JavaRemoteAccountCrypto.h'
     files[f'Limelight/{header}'] = (HERE / header).read_text(encoding='utf-8')
     edit(main, '@implementation MainFrameViewController {', '''#if !TARGET_OS_TV
+#include "JavaRemoteNetwork.inc"
 #include "JavaRemoteAccountProtocol.inc"
+#include "JavaRemotePadLink.inc"
 #include "JavaRemoteFileTransfer.inc"
 #include "JavaRemoteFileFolder.inc"
 #include "JavaRemoteFileDownload.inc"
@@ -32,6 +35,7 @@ def apply(files, stock, edit):
 @implementation MainFrameViewController {
 #if !TARGET_OS_TV
     JRCAccount *_jrcAccount;
+    JRPadLink *_jrcPadLink;
     __weak UIViewController<JRFilePanel> *_jrcFileSheet;
     JRFileReceiver *_jrcReceiver;
     NSString *_jrcAccountNote;
@@ -44,6 +48,8 @@ def apply(files, stock, edit):
     NSDate *_jrcLastSave;
     dispatch_queue_t _jrcStorage;
     NSUInteger _jrcSaveGeneration;
+    NSUInteger _jrcNetworkGeneration, _jrcPeerCursor;
+    CFTimeInterval _jrcNextCandidates;
     BOOL _jrcSigningOut;
 #endif''')
 
@@ -60,7 +66,7 @@ def apply(files, stock, edit):
         other = '#else\n' + alternative + '\n' if alternative else ''
         edit(main, methods, '#if TARGET_OS_TV\n' + methods + other + '#endif\n\n')
 
-    tv_only('- (void)startPairing:', '- (void)disableUpButton', '#include "JavaRemoteAccount.inc"')
+    tv_only('- (void)startPairing:', '- (void)disableUpButton', '#include "JavaRemoteAccount.inc"\n#include "JavaRemoteNetworkUI.inc"')
     tv_only('- (void) hostClicked:', '- (UIViewController*) activeViewController')
     tv_only('- (void) addHostClicked', '- (void) prepareToStreamApp:')
     edit(main, '''    [self retrieveSavedHosts];

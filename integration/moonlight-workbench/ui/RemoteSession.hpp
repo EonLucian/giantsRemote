@@ -19,6 +19,7 @@
 class RemoteSession : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool automatic MEMBER automatic NOTIFY automaticChanged)
+    Q_PROPERTY(bool viaDerp MEMBER viaDerp NOTIFY viaDerpChanged)
     Q_PROPERTY(bool running READ running NOTIFY changed)
     Q_PROPERTY(QString activeScreen READ activeScreen NOTIFY changed)
     Q_PROPERTY(QString desiredScreen READ desiredScreen WRITE setDesiredScreen NOTIFY desiredScreenChanged)
@@ -198,6 +199,7 @@ private:
         environment.insert(QStringLiteral("JRC_WORKBENCH_SHARED_FRAMES"),QStringLiteral("1"));
         environment.insert(QStringLiteral("JRC_WORKBENCH_CONTROL"),control ? QStringLiteral("1") : QStringLiteral("0"));
         environment.insert(QStringLiteral("JRC_WORKBENCH_ADAPTIVE"),automatic ? QStringLiteral("1") : QStringLiteral("0"));
+        environment.insert(QStringLiteral("JRC_WORKBENCH_DERP"),viaDerp ? QStringLiteral("1") : QStringLiteral("0"));
         environment.insert(QStringLiteral("JRC_WORKBENCH_RETRY_RATE"),
                            retryRate.forLaunch(deviceId,recovery,automatic,StreamPolicy::RetryRate::now()));
         environment.insert(QStringLiteral("JRC_WORKBENCH_OWNER_PID"),QString::number(QCoreApplication::applicationPid()));
@@ -293,6 +295,7 @@ signals:
     void protectionChanged();
     void minimizedChanged();
     void automaticChanged();
+    void viaDerpChanged();
     void metricsChanged();
     void viewerWindowChanged();
     void showRequested();
@@ -362,6 +365,7 @@ private:
     int observedRate = 0;
     bool trackRate = false;
     bool automatic = false;
+    bool viaDerp = false;
     bool restarting = false;
     int restartGeneration = 0;
     FrameSource frameSource{this};

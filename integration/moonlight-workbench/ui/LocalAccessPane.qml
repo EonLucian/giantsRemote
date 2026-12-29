@@ -3,17 +3,20 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import QtQuick.Dialogs as Dialogs
 import JavaRemoteLocal 1.0
 
 ColumnLayout {
     id: pane
     required property WorkbenchTheme theme
     required property LocalAccess access
+    required property WorkbenchTray startupTray
     property bool active: false
     signal done()
     spacing: 0
-    onActiveChanged: if (!active) { logoutConfirm.close(); revokeConfirm.close(); screenSetup.close(); driverFile.close() }
+    onActiveChanged: {
+        if (!active) { logoutConfirm.close(); revokeConfirm.close(); screenSetup.close() }
+        else if (startupTray) startupTray.refreshSignIn()
+    }
     // Keep the delegates and keyboard focus when only network statistics change.
     readonly property string pairedSnapshot: active ? JSON.stringify(access.state.paired || []) : "[]"
     readonly property var pairedClients: JSON.parse(pairedSnapshot)
@@ -82,6 +85,28 @@ ColumnLayout {
             text: pane.access.state.network || "正在检测"
         }
     }
+    Note {
+        Layout.fillWidth: true
+        text: "内置网络随 giantsRemote 启动，仅连接同一 Tailscale 用户的设备。"
+    }
+    Rule {}
+    JRSettingsRow {
+        theme: pane.theme
+        title: "登录 Windows 后启动"
+        JRSwitch {
+            objectName: "startGiantsAtSignIn"
+            theme: pane.theme
+            checked: pane.startupTray.startsAtSignIn
+            enabled: pane.startupTray.signInAvailable && !!pane.access.state.loggedIn
+            Accessible.name: "登录 Windows 后将 giantsRemote 启动到托盘"
+            onClicked: pane.startupTray.setStartAtSignIn(checked)
+        }
+    }
+    Note {
+        Layout.fillWidth: true
+        Layout.bottomMargin: pane.theme.space12
+        text: pane.startupTray.signInMessage
+    }
     Rule {}
     JRSettingsRow {
         theme: pane.theme
@@ -144,7 +169,7 @@ ColumnLayout {
             Note {
                 visible: !pane.screenState.active && !pane.screenState.ready
                 Layout.fillWidth: true
-                text: "首次使用请导入 MttVDD 26.12.3 x64 驱动 ZIP。文件会先校验，导入和创建时需确认 Windows 管理员提示。"
+                text: "应用已附带审核版 MttVDD 驱动。点击准备后会先校验，再按需由 Windows 请求管理员权限。"
             }
             Note {
                 Layout.fillWidth: true
@@ -161,10 +186,10 @@ ColumnLayout {
                 }
                 JRButton {
                     theme: pane.theme
-                    text: "导入驱动"
+                    text: "准备内置驱动"
                     visible: !pane.screenState.active && !pane.screenState.ready
                     enabled: !pane.screenBusy
-                    onClicked: driverFile.open()
+                    onClicked: if (pane.active && !pane.screenBusy) pane.access.request({command: "screen-driver"})
                 }
                 JRButton {
                     theme: pane.theme
@@ -175,13 +200,6 @@ ColumnLayout {
                 }
             }
         }
-    }
-    Dialogs.FileDialog {
-        id: driverFile
-        title: "导入 MttVDD 26.12.3 x64"
-        nameFilters: ["MttVDD (*.zip)"]
-        onAccepted: if (pane.active && !pane.screenBusy)
-            pane.access.request({command: "screen-driver", archive: selectedFile.toString()})
     }
     JRSettingsRow {
         theme: pane.theme
@@ -257,7 +275,7 @@ ColumnLayout {
             spacing: pane.theme.space16
             Note {
                 Layout.fillWidth: true
-                text: "撤销“" + (revokeConfirm.client.name || "") + "”在本机的配对凭据。对方仍可使用相同账号和密码重新配对。"
+                text: "撤销“" + (revokeConfirm.client.name || "") + "”在本机的配对凭据。如需阻止对方重新配对，还请在 Tailscale 中移除该设备。"
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight

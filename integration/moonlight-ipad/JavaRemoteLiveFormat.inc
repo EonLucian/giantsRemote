@@ -32,7 +32,8 @@
     uint64_t expecting = _jrcLive.expecting;
     __weak typeof(self) weakSelf = self;
     JRLiveSize target = _jrcLive.target;
-    int budget = _jrcRate.automatic ? JRStartingKbps(_jrcLive.preset, target.fps, target.width, target.height) : 0;
+    int budget = _jrcRate.automatic ? GRChromaBudget(JRStartingKbps(_jrcLive.preset, target.fps,
+        target.width, target.height), [_jrcCodec containsString:@"4:4:4"]) : 0;
     [desktop requestFormat:target host:_jrcLive.host autoKbps:budget completion:^(BOOL refused) {
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) owner = weakSelf;
@@ -115,6 +116,11 @@
         // Preserve the exact negotiated size, even for an unusual host canvas.
         target.width = _jrcLive.host.actual.width;
         target.height = _jrcLive.host.actual.height;
+    }
+    if ([_jrcCodec containsString:@"4:4:4"] && !GRCanRequest444(target.width,target.height,fps)) {
+        _jrcLiveNotice = @"真彩模式最高支持单屏 2K 60 帧。请在工作台切换到常规色彩后再提高帧率。";
+        [self jrcUpdateLiveFormat:[self jrcDesktopReport]];
+        return;
     }
     if (fps > UIScreen.mainScreen.maximumFramesPerSecond ||
         !JRLiveQueue(&_jrcLive, target, preset, CACurrentMediaTime())) {

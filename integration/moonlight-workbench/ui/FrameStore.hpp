@@ -13,8 +13,10 @@
 // One decoded stream, shared read-only by all local display views. No files or network listener.
 class FrameStore : public std::enable_shared_from_this<FrameStore> {
 public:
-    static constexpr int SlotCount=6;
+    // Leave room for two presenters, the last snapshot and one producer.
+    static constexpr int SlotCount=4;
     static constexpr int TextureCount=3;
+    static constexpr quint32 Protocol=0x4a524636;
 #ifdef Q_OS_WIN
     ~FrameStore(){if(readyEvent)CloseHandle(readyEvent);}
     HANDLE frameEvent() const { return readyEvent; }
@@ -25,10 +27,12 @@ public:
         int strides[3]{},offsets[3]{},sizes[3]{};
         int planes=0,colorSpace=0,colorTransfer=0,colorRange=0;
         int left=0,top=0,visibleWidth=0,visibleHeight=0;
+        // Actual decoder surface before scaling or format conversion.
+        int chroma=0,depth=0,hardware=0;
     };
     struct Slot { std::atomic<quint32> state{0}; std::atomic<quint64> sequence{0}; };
     struct Header {
-        quint32 magic=0x4a524634;
+        quint32 magic=Protocol;
         std::atomic<quint32> gpuRejected{0};
         quint32 bytes=0;
         Layout layout;
@@ -69,7 +73,7 @@ public:
         auto result=std::shared_ptr<FrameStore>(new FrameStore(key));
         if(!result->memory.attach()||result->memory.size()<4096)return {};
         const auto* header=result->header();
-        if(header->magic!=0x4a524634||4096+SlotCount*quint64(header->bytes)>quint64(result->memory.size()))return {};
+        if(header->magic!=Protocol||4096+SlotCount*quint64(header->bytes)>quint64(result->memory.size()))return {};
         if(!valid(header->layout,header->bytes))return {};
         result->textureMode=header->layout.format==GpuRgba;
         return result;
@@ -120,6 +124,8 @@ public:
     Header* header(){return static_cast<Header*>(memory.data());}
 private:
     static bool valid(const Layout& layout,quint32 bytes){
+        if((layout.chroma!=0&&layout.chroma!=420&&layout.chroma!=422&&layout.chroma!=444)||
+           layout.depth<0||layout.depth>16||(layout.hardware!=0&&layout.hardware!=1))return false;
         if(layout.width<=0||layout.height<=0||layout.width>16384||layout.height>16384||layout.format<Nv12||layout.format>GpuRgba||
            layout.left<0||layout.top<0||layout.visibleWidth<=0||layout.visibleHeight<=0||
            qint64(layout.left)+layout.visibleWidth>layout.width||qint64(layout.top)+layout.visibleHeight>layout.height)return false;

@@ -32,6 +32,8 @@ def verify(path):
                   "package contains private state")
         meta = plistlib.loads(archive.read(app + 'Info.plist'))
         check(meta['CFBundleIdentifier'] == 'io.javaremote.ipad.preview', 'wrong bundle')
+        check(re.fullmatch(r'[0-9]{14}', meta.get('GRBuild','')) and meta.get('NSCameraUsageDescription'),
+              'missing companion build number or camera notice')
         check(meta['CFBundleDisplayName'] == 'giantsRemote' and meta['CFBundleName'] == 'giantsRemote', 'wrong app name')
         check(meta['CFBundleExecutable'] == 'giantsRemote' and meta['UIDeviceFamily'] == [2], 'not iPad only')
         check(meta['CFBundleSupportedPlatforms'] == ['iPhoneOS'], 'not device SDK')
@@ -50,7 +52,13 @@ def verify(path):
                 platforms.append(struct.unpack_from('<I', binary, offset + 8)[0])
             offset += size
         check(platforms == [2], 'Mach-O is not built for iOS devices')
-        for marker in (b'JRWorkbenchView', b'JRDesktopClient', b'JRAutoBitrate', b'jrcChooseDisplay:', b'jrcReplaceDisplay:', b'jrScreenKey',
+        check(b'gr-simulator-only' not in binary and b'GRStartSimulation' not in binary and
+              b'-grPrivateNetworkFixture' not in binary, 'simulator transport fixture in device executable')
+        check(b'tailscale.com v1.104.7' in archive.read(app+'GRNetwork-LICENSE.txt'), 'missing embedded network license')
+        for marker in (b'workbenchNetwork', b'jrcNetworkOptions', b'jrcSignIn', b'jrcPollLogin:attempt:', b'giantsremote-ipad', b'X-GR-Tailscale', b'/v1/tail-login',
+                       b'JRPadLink', b'GRPadRequest', b'jrcPadLink:', b'nextChunk:', b'startSharing', b'applyInput:view:age:',
+                       b'JRWorkbenchView', b'JRDesktopClient', b'JRAutoBitrate', b'jrcChooseDisplay:', b'jrcReplaceDisplay:', b'jrScreenKey',
+                       b'jrBothDisplays', b'jrChangingDisplay', b'GRTrueColor', b'workbenchColorMode', b'sampleBufferRenderer',
                        b'jrcStartStreamControls', b'jrcCopyRemoteText', b'jrcToggleTextSync', b'jrcTogglePrivacy', b'submitSignIn',
                        b'jrcChooseLiveFormat:', b'jrcApplyWidth:height:fps:', b'requestFormat:host:autoKbps:completion:',
                        b'JRFileUpload', b'JRFileSheet', b'jrcSendFileTo:', b'confirmSend', b'confirmPairing',

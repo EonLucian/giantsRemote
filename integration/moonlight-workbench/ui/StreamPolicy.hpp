@@ -227,7 +227,9 @@ private:
 
 inline LiveRate workerRate(bool supported, int negotiated, int minimum = 200) {
     const bool automatic = supported && qEnvironmentVariableIntValue("JRC_WORKBENCH_ADAPTIVE") == 1;
-    return LiveRate(automatic, automatic ? RetryRate::initial(
-        qEnvironmentVariable("JRC_WORKBENCH_RETRY_RATE"), negotiated, RetryRate::now()) : 1000, minimum);
+    const int prior = automatic ? RetryRate::initial(
+        qEnvironmentVariable("JRC_WORKBENCH_RETRY_RATE"), negotiated, RetryRate::now()) : 1000;
+    return LiveRate(automatic, JRRouteStart(negotiated,prior,minimum,
+             qEnvironmentVariableIntValue("JRC_WORKBENCH_DERP")==1,automatic), minimum);
 }
 }

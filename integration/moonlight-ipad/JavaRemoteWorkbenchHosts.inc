@@ -5,6 +5,7 @@
     if (!_jrcWorkbench) {
         _jrcWorkbench = [[JRWorkbenchView alloc] initWithFrame:hostScrollView.bounds];
         _jrcWorkbench.delegate = self;
+        _jrcPadLink = [[JRPadLink alloc] initWithOwner:self workbench:_jrcWorkbench];
         _jrcWorkbench.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [hostScrollView addSubview:_jrcWorkbench];
     }
@@ -12,11 +13,20 @@
                      account:[self jrcAccountName] status:[self jrcAccountStatus]];
     [_jrcWorkbench showInboxStatus:_jrcReceiver.status];
     [self jrcSelectionChanged];
+    [_jrcPadLink refreshIfNeeded];
+}
+
+- (void)jrcPadLink:(BOOL)assist {
+    if (_selectedHost || _background || _jrcSigningOut || self.presentedViewController) return;
+    [_jrcPadLink open:assist];
 }
 
 - (void)jrcSelectionChanged {
     [_jrcFileSheet checkSelection];
     [_jrcReceiver focus:[_jrcWorkbench currentIdentifier]];
+    NSString *key = [_jrcWorkbench currentIdentifier];
+    if (key.length && _jrcHosts[key].state == StateOnline && _jrcVerified[key])
+        GRWarmNetwork(_jrcRows[key][@"address"]);
 }
 
 - (void)jrcOpenInbox {
@@ -40,8 +50,14 @@
         ![_jrcWorkbench isSelected:host] || host.state != StateOnline) return;
     BOOL paired = host.pairState == PairStatePaired && pin.length && [pin isEqual:host.serverCert] &&
         [JRCDigest(pin) isEqual:peer[@"certificate"]] && [host.uuid isEqual:peer[@"id"]] && ![peer[@"removed"] boolValue];
-    UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"超级屏 · iPad 4:3"
-        message:paired ? @"请求电脑创建 1920 × 1440、60 Hz 的扩展桌面。请先结束其他串流，并在 Windows 上确认系统提示。"
+    CGSize viewport = self.view.window.bounds.size;
+    JRViewportRaster raster = JRViewportForSuperScreen(viewport.width, viewport.height);
+    if (!raster.width) {
+        [self jrcAccountMessage:@"当前窗口比例无法自动适配超级屏。请进入全屏后重试。"];
+        return;
+    }
+    UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"超级屏 · 匹配 iPad 窗口"
+        message:paired ? [NSString stringWithFormat:@"请求电脑创建 %d × %d、60 Hz 的扩展屏。请保持当前窗口尺寸，并在 Windows 上确认系统提示。", raster.width, raster.height]
                        : @"请先正常连接一次电脑完成配对，结束串流后再开启超级屏。"
         preferredStyle:UIAlertControllerStyleAlert];
     [dialog addAction:[UIAlertAction actionWithTitle:paired ? @"取消" : @"知道了" style:UIAlertActionStyleCancel handler:nil]];
@@ -54,6 +70,17 @@
         };
         [dialog addAction:[UIAlertAction actionWithTitle:@"请求开启" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             if (!current()) return;
+            CGSize confirmed = self.view.window.bounds.size;
+            JRViewportRaster dimensions = JRViewportForSuperScreen(confirmed.width, confirmed.height);
+            if (!dimensions.width || dimensions.width != raster.width || dimensions.height != raster.height) {
+                // The confirmation described the old size. Do not silently
+                // submit a different host mode after rotation or multitasking.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self jrcAccountMessage:@"窗口尺寸已变化，请按当前尺寸重新请求超级屏。"];
+                });
+                return;
+            }
+            NSString *mode = [NSString stringWithFormat:@"fit-%dx%d", dimensions.width, dimensions.height];
             [self->_jrcSyncQueue addOperationWithBlock:^{
                 NSString *error = nil, *address = peer[@"address"], *source = JRCSource(address);
                 NSDictionary *proof = nil, *reply = nil;
@@ -65,6 +92,7 @@
                     request[@"sender"] = account.deviceID;
                     request[@"source"] = source;
                     request[@"target"] = peer[@"id"];
+                    request[@"viewportMode"] = mode;
                     NSData *body = [NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
                     JRFileChannel *channel = [JRFileChannel new];
                     channel.sourceAddress = source;
@@ -76,7 +104,8 @@
                     NSDictionary *messages = @{
                         @"driver":@"请在 Windows 工作台的「账号与设备」中打开超级屏设置，导入驱动后重试。",
                         @"pending":@"请求已发送。请在 Windows 上确认，待电脑显示「超级屏已开启」后再从工作台连接。",
-                        @"active":@"电脑已开启超级屏，可以直接连接。分辨率以电脑当前设置为准。",
+                        @"active":@"电脑报告已有超级屏。连接后请检查画面比例，旧版电脑可能仍使用固定 4:3。",
+                        @"different":@"电脑已开启另一种尺寸。请先关闭原超级屏，再按当前窗口重新开启。",
                         @"busy":@"电脑正在处理显示请求，请稍后再试。"
                     };
                     NSString *message = error ?: messages[reply[@"status"] ?: @""] ?: @"暂时无法开启超级屏。";

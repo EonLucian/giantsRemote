@@ -1,6 +1,6 @@
 // Included once before MainFrameViewController's implementation.
 #import "../JavaRemoteAccountCrypto.h"
-#import <CommonCrypto/CommonKeyDerivation.h>
+#import <CommonCrypto/CommonHMAC.h>
 #import <limits.h>
 #import <arpa/inet.h>
 #import <ifaddrs.h>
@@ -26,57 +26,9 @@ static BOOL JRCTailscale(NSString *address) {
            (ntohl(ip.s_addr) & 0xffc00000U) == 0x64400000U;
 }
 
-// Windows binds the advertised device to the actual source of the POST.
-// Resolve the routed interface without sending any datagrams. A cellular
-// address in shared address space alone does not establish a VPN route.
+// No interface guessing or routing through a separately installed VPN.
 static NSString *JRCSource(NSString *address) {
-    if (!JRCTailscale(address)) return nil;
-    struct sockaddr_in remote = {.sin_len = sizeof(remote), .sin_family = AF_INET, .sin_port = htons(17881)};
-    inet_pton(AF_INET, address.UTF8String, &remote.sin_addr);
-    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (fd < 0) return nil;
-    struct sockaddr_in local = {0};
-    socklen_t length = sizeof(local);
-    BOOL routed = connect(fd, (struct sockaddr *)&remote, sizeof(remote)) == 0 &&
-                  getsockname(fd, (struct sockaddr *)&local, &length) == 0;
-    close(fd);
-    if (!routed || local.sin_addr.s_addr == remote.sin_addr.s_addr) return nil;
-    struct ifaddrs *interfaces = NULL;
-    if (getifaddrs(&interfaces)) return nil;
-    NSString *result = nil;
-    for (struct ifaddrs *it = interfaces; it; it = it->ifa_next) {
-        if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET || strncmp(it->ifa_name, "utun", 4)) continue;
-        if (((struct sockaddr_in *)it->ifa_addr)->sin_addr.s_addr != local.sin_addr.s_addr) continue;
-        char ip[INET_ADDRSTRLEN];
-        if (inet_ntop(AF_INET, &local.sin_addr, ip, sizeof(ip))) result = [NSString stringWithUTF8String:ip];
-        break;
-    }
-    freeifaddrs(interfaces);
-    return JRCTailscale(result) ? result : nil;
-}
-
-static NSString *JRCNormalize(NSString *input) {
-    if (![input isKindOfClass:NSString.class]) return nil;
-    // Normalize first: compatibility spaces become ordinary spaces before Java-style trimming.
-    NSCharacterSet *spaces = [NSCharacterSet characterSetWithCharactersInString:
-        @"\t\n\v\f\r\x1c\x1d\x1e\x1f \u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2008\u2009\u200a\u2028\u2029\u205f\u3000"];
-    NSString *name = [[[input precomposedStringWithCompatibilityMapping]
-                       stringByTrimmingCharactersInSet:spaces] lowercaseString];
-    return name.length && name.length <= 128 && !JRCMatches(name, @"\\p{Cc}") ? name : nil;
-}
-
-static NSData *JRCKey(NSString *name, NSString *password) {
-    if (!name || !password.length || password.length > 1024) return nil;
-    // sizeof includes the NUL separator required by UserAccount.fromPassword.
-    static const char prefix[] = "JavaRemote peer account v1";
-    NSMutableData *salt = [NSMutableData dataWithBytes:prefix length:sizeof(prefix)];
-    [salt appendData:[name dataUsingEncoding:NSUTF8StringEncoding]];
-    NSData *utf8 = [password dataUsingEncoding:NSUTF8StringEncoding];
-    if (!utf8) return nil;
-    NSMutableData *key = [NSMutableData dataWithLength:32];
-    int result = CCKeyDerivationPBKDF(kCCPBKDF2, utf8.bytes, utf8.length, salt.bytes, salt.length,
-                                       kCCPRFHmacAlgSHA256, 600000, key.mutableBytes, key.length);
-    return result == kCCSuccess ? key : nil;
+    return JRCTailscale(address) ? GREmbeddedSource(address) : nil;
 }
 
 static NSString *JRCSign(NSData *key, NSString *domain, NSString *content) {
@@ -188,6 +140,7 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
     _finished = dispatch_semaphore_create(0);
     _body = [NSMutableData data];
     NSURLSessionConfiguration *options = JRCAccountOptions();
+    if (!GRConfigureSession(options,request.URL)) return NO;
     options.timeoutIntervalForResource = 5;
     NSURLSession *session = [NSURLSession sessionWithConfiguration:options delegate:self delegateQueue:nil];
     [[session dataTaskWithRequest:request] resume];
@@ -230,13 +183,15 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
 @property(nonatomic, copy, readonly) NSString *slot;
 @property(nonatomic, copy, readonly) NSString *deviceID;
 @property(nonatomic, copy, readonly) NSString *fingerprint;
-@property(nonatomic, copy, readonly) NSData *key;
+// Each Windows node issues a different in-memory channel key. No VPN or app password is stored.
+@property(nonatomic, readonly) NSMutableDictionary<NSString *, NSData *> *channels;
+@property(nonatomic, copy, readonly) NSString *sourceIP;
 @property(nonatomic, copy, readonly) NSData *publicCertificate;
 @property(nonatomic, readonly) NSCache *fileChallenges;
 @property(nonatomic, readonly) NSCache *fileProofs;
 @property(atomic, copy) NSString *fileInbox; // opaque route, nil when not receiving
 @property(atomic, copy) NSDictionary *fileShare; // one ephemeral address + nonce, never a path
-- (instancetype)initWithName:(NSString *)name key:(NSData *)key certificate:(NSData *)certificate;
+- (instancetype)initWithLogin:(NSDictionary *)login certificate:(NSData *)certificate;
 - (NSDictionary *)discover:(NSString *)address devices:(NSArray *)rows verifiedAt:(NSDate *)stamp
                  previous:(NSDictionary *)peer certificate:(NSData *)certificate manual:(BOOL)manual
                     error:(NSString **)message;
@@ -245,15 +200,45 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
                  receiving:(BOOL)receiving error:(NSString **)message;
 @end
 
+// The in-app network node restricts both discovery and dialing. The server compares
+// the actual Tailscale socket peer with its own user before issuing a channel.
+static NSDictionary *JRCTailLogin(NSString *address, NSString *expected, NSString **error) {
+    NSString *source = JRCSource(address);
+    if (!source) { *error = @"请等待内置 Tailscale 连接并确认电脑属于同一账号。"; return nil; }
+    NSString *nonce = NSUUID.UUID.UUIDString.lowercaseString;
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"http://%@:17881/v1/tail-login", address]];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:4];
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = [NSData data];
+    request.allHTTPHeaderFields = @{@"X-GR-Tailscale":nonce, @"Cache-Control":@"no-store"};
+    JRCAccountReply *reply = [JRCAccountReply new];
+    if (![reply send:request] || reply.response.statusCode != 200 || reply.body.length > 1024) {
+        *error = reply.response.statusCode == 403 ? @"电脑未确认同一 Tailscale 用户。请核对两端登录身份和版本。" :
+            @"未连上电脑。请确认 Windows 已登录新版 giantsRemote，且两端 Tailscale 可互访。";
+        return nil;
+    }
+    id item = [NSJSONSerialization JSONObjectWithData:reply.body options:0 error:nil];
+    if ([item isKindOfClass:NSDictionary.class] && [item[@"nonce"] isEqual:nonce] &&
+        [item[@"target"] isEqual:address] && [item[@"source"] isEqual:source] &&
+        [source isEqual:JRCSource(address)] && JRCMatches(item[@"name"],@"\\Ats-[0-9a-f]{64}\\z") &&
+        (!expected || [expected isEqual:item[@"name"]]) && [item[@"key"] isKindOfClass:NSString.class]) {
+        NSData *key = [[NSData alloc] initWithBase64EncodedString:item[@"key"] options:0];
+        if (key.length==32) return @{@"key":key, @"name":item[@"name"], @"address":address, @"source":source};
+    }
+    *error = @"设备或 Tailscale 账号已变化，请核对后重新登录。";
+    return nil;
+}
+
 @implementation JRCAccount
-- (instancetype)initWithName:(NSString *)name key:(NSData *)key certificate:(NSData *)certificate {
+- (instancetype)initWithLogin:(NSDictionary *)login certificate:(NSData *)certificate {
     if (!(self = [super init])) return nil;
-    if (![name isKindOfClass:NSString.class] || !name.length || ![key isKindOfClass:NSData.class] ||
-        key.length != 32 || !certificate.length) return nil;
-    if (![JRCNormalize(name) isEqual:name]) return nil;
+    NSString *name = login[@"name"];
+    if (!JRCMatches(name,@"\\Ats-[a-f0-9]{64}\\z") || !certificate.length || !JRCTailscale(login[@"source"])) return nil;
     _name = [name copy];
-    _key = [key copy];
-    _slot = [@"devices-" stringByAppendingString:JRCSign(_key, @"local-account-scope-v1", @"")];
+    _sourceIP = [login[@"source"] copy];
+    _channels = [NSMutableDictionary dictionary];
+    _slot = [@"devices-" stringByAppendingString:_name];
     _publicCertificate = [certificate copy];
     _fingerprint = JRCDigest(certificate);
     _fileChallenges = [NSCache new];
@@ -261,7 +246,8 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
     _fileChallenges.countLimit = 96;
     _fileProofs.countLimit = 16;
     // Stable across restarts, different for each account on the same iPad.
-    NSString *identity = JRCSign(_key, @"ipad-device-v1", _fingerprint);
+    // Routing identifier only. File and control permissions still require the paired certificate.
+    NSString *identity = JRCDigest([[NSString stringWithFormat:@"%@\n%@",_name,_fingerprint] dataUsingEncoding:NSUTF8StringEncoding]);
     _deviceID = [NSString stringWithFormat:@"%@-%@-%@-%@-%@", [identity substringToIndex:8],
                  [identity substringWithRange:NSMakeRange(8, 4)], [identity substringWithRange:NSMakeRange(12, 4)],
                  [identity substringWithRange:NSMakeRange(16, 4)], [identity substringWithRange:NSMakeRange(20, 12)]];
@@ -270,7 +256,7 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
 
 // The first probe discloses no device records. A signed hello authenticates
 // the account; only a recent direct sync permits relaying other devices.
-// A legacy host can still be added explicitly, or recognized by its pin.
+// Never fall back to a password or a legacy, unauthenticated hello.
 - (NSDictionary *)discover:(NSString *)address devices:(NSArray *)rows verifiedAt:(NSDate *)stamp
                  previous:(NSDictionary *)peer certificate:(NSData *)certificate manual:(BOOL)manual
                     error:(NSString **)message {
@@ -286,21 +272,9 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
         JRCAccountReply *probe = [JRCAccountReply new];
         NSDictionary *verified = [self signedExchange:address action:@"hello"
             body:[@"{}" dataUsingEncoding:NSUTF8StringEncoding] channel:probe timeout:4 error:message];
-        if (!verified) {
-            NSInteger status = probe.response.statusCode;
-            if (status != 403 && status != 404 && status != 405) return nil;
-            if (!manual) {
-                if (!pinned) return nil;
-                JRDesktopClient *client = [[JRDesktopClient alloc] initWithAddress:address
-                    httpsPort:[peer[@"port"] intValue] - 5 serverCert:certificate];
-                BOOL trusted = [client confirmPairing];
-                [client close];
-                if (!trusted) return nil;
-            }
-            *message = nil;
-        }
+        if (!verified) return nil;
     }
-    return [self exchange:address devices:recent ? rows : @[] pin:nil receiving:pinned error:message];
+    return [self exchange:address devices:(recent && pinned) ? rows : @[] pin:nil receiving:pinned error:message];
 }
 
 - (NSDictionary *)exchange:(NSString *)address devices:(NSArray *)devices pin:(NSString *)pin error:(NSString **)message {
@@ -351,6 +325,20 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
         *message = @"请求内容或设备地址无效。";
         return nil;
     }
+    if (![_sourceIP isEqual:JRCSource(address)] || ![_name isEqual:GRNetworkSnapshot(NO)[@"owner"]]) {
+        *message = @"Tailscale 连接已变化，请重新登录。"; return nil;
+    }
+    NSData *channelKey;
+    @synchronized (_channels) { channelKey = _channels[address]; }
+    if (!channelKey) {
+        NSDictionary *login = JRCTailLogin(address,_name,message);
+        if (!login || ![login[@"source"] isEqual:_sourceIP]) return nil;
+        channelKey = login[@"key"];
+        @synchronized (_channels) {
+            if (_channels.count >= 128) [_channels removeAllObjects];
+            _channels[address] = channelKey;
+        }
+    }
     NSString *accountID = JRCDigest([_name dataUsingEncoding:NSUTF8StringEncoding]);
     NSString *timestamp = [NSString stringWithFormat:@"%lld", JRCNow()];
     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"http://%@:17881/v1/%@", address, action]];
@@ -363,7 +351,7 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
         NSString *nonce = [[NSData dataWithBytes:random length:sizeof(random)] base64EncodedStringWithOptions:0];
         nonce = [[nonce stringByReplacingOccurrencesOfString:@"+" withString:@"-"]
                  stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
-        NSString *proof = JRCProof(_key, @"peer-request-v1", address, action, nonce, timestamp, body);
+        NSString *proof = JRCProof(channelKey, @"peer-request-v1", address, action, nonce, timestamp, body);
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:timeout];
         request.HTTPMethod = @"POST";
         request.HTTPBody = body;
@@ -381,7 +369,7 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
         if (status == 409) {
             NSString *clock = [reply.response valueForHTTPHeaderField:@"X-JRC-Time"];
             if (attempt || !JRCMatches(clock, @"\\A[0-9]{1,16}\\z") ||
-                !JRCVerify(JRCProof(_key, @"peer-clock-v1", address, action, nonce, proof,
+                !JRCVerify(JRCProof(channelKey, @"peer-clock-v1", address, action, nonce, proof,
                                     [clock dataUsingEncoding:NSASCIIStringEncoding]), signature)) {
                 *message = @"两端时间校验失败，请检查系统时间。";
                 return nil;
@@ -390,14 +378,19 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
             continue;
         }
         if (status != 200) {
+            if (status == 403) {
+                @synchronized (_channels) {
+                    if (_channels[address] == channelKey) [_channels removeObjectForKey:address];
+                }
+            }
             *message = status == 403 && screen ? @"请确认电脑已支持超级屏请求，并先连接一次此电脑。" :
                        status == 403 && file ? @"电脑未授权传输，请检查配对和账号状态。" :
-                       status == 403 ? @"验证失败，请确认两端账号和密码相同。" :
+                       status == 403 ? @"请核对两端 Tailscale 身份，刷新后重试。" :
                        status == 404 || status == 405 ? @"请将两端 giantsRemote 更新到兼容版本。" :
                        @"Windows 设备暂时无法连接，请稍后重试。";
             return nil;
         }
-        if (!JRCVerify(JRCProof(_key, @"peer-response-v1", address, action, nonce, proof, reply.body), signature)) {
+        if (!JRCVerify(JRCProof(channelKey, @"peer-response-v1", address, action, nonce, proof, reply.body), signature)) {
             *message = @"对方设备的身份验证失败。";
             return nil;
         }

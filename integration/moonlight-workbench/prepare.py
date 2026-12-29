@@ -43,6 +43,15 @@ def main():
 
     # Only a verification build can impair its own loopback receive queue.
     # Always stage the locked original for a non-verification rebuild.
+    # The optional encrypted test uses three fixed loopback-only relays.
+    # Leave pairing and the HTTPS/RTSP control plane untouched.
+    for kind, port in (("Video",54998),("Audio",55000),("Control",54999)):
+        assignment = f'            Limelog("{kind} port: %u\\n", {kind}PortNumber);'
+        replace_common("src/RtspConnection.c", assignment, assignment + (f"""
+            if ({kind}PortNumber == {port} && RemoteAddr.ss_family == AF_INET &&
+                ntohl(((struct sockaddr_in*)&RemoteAddr)->sin_addr.s_addr) == INADDR_LOOPBACK &&
+                getenv("JRC_WORKBENCH_VERIFY_LOOPBACK") && getenv("JRC_WORKBENCH_VERIFY_TSNET"))
+                {kind}PortNumber = {port+1000};""" if options.verify else ""))
     receive = "    bool encrypted;\n\n    encrypted = !!(EncryptionFeaturesEnabled & SS_ENC_VIDEO);"
     replace_common("src/VideoStream.c", receive, receive + ("""
     const bool testBlackout = RemoteAddr.ss_family == AF_INET &&
@@ -616,7 +625,8 @@ extern "C" int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y);
                 if (route.attach()) route.setScreen(view.key, view.selectable);
 #ifdef JRC_WORKBENCH_VERIFICATION
                 if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WIDE") &&
-                        m_Computer->activeAddress.toString() == QStringLiteral("127.0.0.1:54989")) {
+                        m_Computer->activeAddress.toString() == (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WINDOWS_NET")
+                        ? QStringLiteral("127.64.0.1:54989") : QStringLiteral("127.0.0.1:54989"))) {
                     // Stress the real encoder and decoder with the horizontal dual-2K raster.
                     // The fixture still captures a single physical display.
                     size = QSize(5120,1440);
@@ -820,7 +830,8 @@ void SdlInputHandler::handleMouseMotionEvent""")
     auto workbenchRate = StreamPolicy::workerRate(workbenchLiveRate,m_StreamConfig.bitrate,LiJavaRemoteMinimumRate());
 #ifdef JRC_WORKBENCH_VERIFICATION
     const bool workbenchLoopback = qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LOOPBACK") &&
-        m_Computer->activeAddress.toString() == QStringLiteral("127.0.0.1:54989");
+        m_Computer->activeAddress.toString() == (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WINDOWS_NET")
+                        ? QStringLiteral("127.64.0.1:54989") : QStringLiteral("127.0.0.1:54989"));
     const Uint64 fixtureStart = SDL_GetTicks64();
 #endif
     if(sharedViewer) {
@@ -907,7 +918,8 @@ void SdlInputHandler::handleMouseMotionEvent""")
         "m_InputHandler->setCaptureActive(workbenchControl);", "m_InputHandler->setCaptureActive(!sharedViewer && workbenchControl);")
     replace("streaming/session.cpp", "    SDL_Event event;\n    for (;;) {", """#ifdef JRC_WORKBENCH_VERIFICATION
     WorkbenchInputProbe inputProbe(m_WorkbenchMode &&
-            m_Computer->activeAddress.toString() == QStringLiteral("127.0.0.1:54989") &&
+            m_Computer->activeAddress.toString() == (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WINDOWS_NET")
+                        ? QStringLiteral("127.64.0.1:54989") : QStringLiteral("127.0.0.1:54989")) &&
             qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_INPUT"));
 #endif
     SDL_Event event;
