@@ -16,14 +16,20 @@ function Open-DeviceReleaseSigner {
     } finally { $key.Dispose() }
 }
 
-function Publish-DeviceRelease($Signer, [string]$Version, [string]$Package) {
+function New-DeviceReleaseRecord($Signer, [string]$Version, [string]$Package) {
     $digest = (Get-FileHash -LiteralPath $Package -Algorithm SHA256).Hash.ToLowerInvariant()
     $length = (Get-Item -LiteralPath $Package).Length
     if ($Version -notmatch '^[0-9]{14}$' -or $length -gt 512MB) { throw 'Invalid release' }
     $body = "giantsRemote-windows-x64-v1|$Version|$length|$digest"
     $signature = $Signer.SignData([Text.Encoding]::ASCII.GetBytes($body),
         [Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
-    $record = @{version=$Version; length=$length; digest=$digest; signature=[Convert]::ToBase64String($signature)} | ConvertTo-Json -Compress
+    return @{version=$Version; length=$length; digest=$digest; signature=[Convert]::ToBase64String($signature)}
+}
+
+function Publish-DeviceRelease($Signer, [string]$Version, [string]$Package) {
+    $entry = New-DeviceReleaseRecord $Signer $Version $Package
+    $digest = $entry.digest
+    $record = $entry | ConvertTo-Json -Compress
     $dir = Join-Path $env:LOCALAPPDATA 'JavaRemote/updates'
     [IO.Directory]::CreateDirectory($dir) | Out-Null
     $temp = Join-Path $dir ([Guid]::NewGuid().ToString('N') + '.tmp')

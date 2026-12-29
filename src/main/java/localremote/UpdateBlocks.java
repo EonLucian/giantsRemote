@@ -11,7 +11,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.function.LongConsumer;
 
 /**
  * Content-defined chunks over the original portable EXE. A changed ZIP entry
@@ -118,82 +117,23 @@ final class UpdateBlocks {
         }
     }
 
-    static long assemble(Path base, Path stage, DeviceUpdates.Release release, String peer,
-                         Fetch fetch, LongConsumer progress) throws IOException {
-        byte[] index = fetch.read(peer, release.digest(), -1);
-        var target = parse(index, release.length());
-        var local = new HashMap<String,Part>();
-        for (Part p : scan(base)) local.putIfAbsent(p.hash(), p);
-        var missing = new ArrayList<Part>();
-        long copied = 0;
-        try (var source = FileChannel.open(base, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
-             var out = FileChannel.open(stage, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
-            var scratch = ByteBuffer.allocate(MAX);
-            for (Part dest : target) {
-                var previous = local.get(dest.hash());
-                if (previous == null || previous.length() != dest.length()) {
-                    missing.add(dest);
-                    continue;
-                }
-                scratch.clear().limit(previous.length());
-                source.position(previous.offset());
-                while (scratch.hasRemaining()) if (source.read(scratch) <= 0) throw new IOException("Base changed");
-                write(out, dest.offset(), scratch.flip());
-                copied += dest.length();
-            }
-            progress.accept(copied);
-            if (!missing.isEmpty()) fetchRemaining(out, missing, peer, release.digest(), fetch, progress, copied);
-        }
-        return release.length() - copied + index.length;
-    }
-
-    private static void write(FileChannel file, long pos, ByteBuffer bytes) throws IOException {
-        while (bytes.hasRemaining()) {
-            int written = file.write(bytes, pos);
-            if (written <= 0) throw new IOException("No write progress");
-            pos += written;
-        }
-    }
-
-    private record Download(Part part, byte[] bytes) {}
-
-    // At most four outstanding signed requests, including completed responses.
-    // Only the calling thread writes the staging file or updates progress.
-    private static void fetchRemaining(FileChannel out, List<Part> parts, String peer, String digest,
-                                       Fetch fetch, LongConsumer progress, long copied) throws IOException {
-        var pool = Executors.newFixedThreadPool(Math.min(4, parts.size()), WorkerBridge.daemon("update-block"));
-        var queue = new ExecutorCompletionService<Download>(pool);
-        try {
-            int sent = 0;
-            for (int done = 0; done < parts.size(); done++) {
-                while (sent < parts.size() && sent < done + 4) {
-                    Part part = parts.get(sent++);
-                    queue.submit(() -> {
-                        byte[] data;
-                        try { data = fetch.read(peer, digest, part.offset()); }
-                        catch (IOException transientFailure) {
-                            if (Thread.currentThread().isInterrupted()) throw transientFailure;
-                            Thread.sleep(200);
-                            data = fetch.read(peer, digest, part.offset());
-                        }
-                        if (data.length != part.length() ||
-                                !HexFormat.of().formatHex(sha().digest(data)).equals(part.hash()))
-                            throw new IOException("Block verification failed");
-                        return new Download(part, data);
-                    });
-                }
-                Download result = queue.take().get();
-                write(out, result.part().offset(), ByteBuffer.wrap(result.bytes()));
-                copied += result.bytes().length;
-                progress.accept(copied);
-            }
-        } catch (InterruptedException interrupted) {
+    /** Existing v1 account peers offer the signed EXE identity plus a transfer hint.
+     * Never install based on a peer's block index alone. */
+    static UpdateFeed.Asset peerIndex(DeviceUpdates.Release release,List<String> peers,Fetch fetch)throws IOException{
+        if(peers.isEmpty())throw new IOException("No update peers");
+        var pool=Executors.newFixedThreadPool(Math.min(4,peers.size()),WorkerBridge.daemon("update-index"));
+        try{
+            List<Callable<UpdateFeed.Asset>> requests=new ArrayList<>();
+            for(String peer:peers)requests.add(()->{
+                byte[] data=fetch.read(peer,release.digest(),-1);
+                return new UpdateFeed.Asset(release.length(),release.digest(),parse(data,release.length()));
+            });
+            return pool.invokeAny(requests,12,TimeUnit.SECONDS);
+        }catch(InterruptedException stopped){
             Thread.currentThread().interrupt();
             throw new InterruptedIOException();
-        } catch (ExecutionException failed) {
-            throw new IOException("Block transfer failed", failed.getCause());
-        } finally {
-            pool.shutdownNow();
-        }
+        }catch(ExecutionException|TimeoutException unavailable){
+            throw new IOException("Missing peer block index",unavailable);
+        }finally{pool.shutdownNow();}
     }
 }

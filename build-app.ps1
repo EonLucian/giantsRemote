@@ -44,6 +44,9 @@ $clientBuild = Get-Content -LiteralPath (Join-Path $client 'jrc-client-build.jso
 if ($clientBuild.verification -ne $false) { throw '验证专用工作台不能打包为交付应用。' }
 Copy-Item -LiteralPath $sunshine -Destination (Join-Path $application 'Sunshine') -Recurse
 $licenses = (New-Item -ItemType Directory -Path (Join-Path $application 'licenses')).FullName
+if ($env:GIANTSREMOTE_RELEASE_INFO) {
+    & (Join-Path $PSScriptRoot 'packaging/Bundle-UpdateCodecs.ps1') -Application $application
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'integration\moonlight-workbench\ui\icons\LICENSE') -Destination (Join-Path $licenses 'Lucide-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'integration\sunshine-managed\docs\UPSTREAM-LICENSE') -Destination (Join-Path $licenses 'Sunshine-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'integration\sunshine-managed\docs\UPSTREAM-NOTICE') -Destination (Join-Path $licenses 'Sunshine-NOTICE.txt')

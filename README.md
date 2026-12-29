@@ -31,7 +31,7 @@
 </tr>
 </table>
 
-[预览版 5 发布说明][release] · [全部版本][releases] · [反馈问题][issues]
+[预览版 7 发布说明][release] · [全部版本][releases] · [反馈问题][issues]
 
 </div>
 
@@ -124,6 +124,7 @@
 | 想了解的部分 | 使用说明与源码 |
 | --- | --- |
 | Windows 客户端 | [工作台](integration/moonlight-workbench/README.md) · [Qt / QML 界面](integration/moonlight-workbench/ui/) · [文件传输](integration/moonlight-workbench/FILE-TRANSFER.md) |
+| Windows 便携版更新 | [GitHub 下载、同账号设备共享、断点续传及可选镜像](docs/windows-updates.md) |
 | iPad 客户端 | [使用说明](integration/moonlight-ipad/README.md) · [构建 IPA](integration/moonlight-ipad/README.md#构建) · [客户端集成](integration/moonlight-ipad/) |
 | 主机端 | [Sunshine 集成](integration/sunshine-managed/README.md) · [构建环境](integration/sunshine-managed/build-env/README.md) · [主机接口](integration/sunshine-managed/docs/PROTOCOL.md) |
 | 测试 | [测试说明](TESTING.md) · [双机验收](integration/moonlight-workbench/FILE-TRANSFER.md#双机验收) |
@@ -168,9 +169,9 @@ python .\tests\http_smoke.py
 
 [releases]: https://github.com/EonLucian/giantsRemote/releases
 [pulls]: https://github.com/EonLucian/giantsRemote/compare
-[release]: https://github.com/EonLucian/giantsRemote/releases/tag/v0.2.0-preview.5
-[windows]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-Windows-x64.exe
-[windows-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-Windows-x64.exe.sha256
-[ipad]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-iPad.ipa
-[ipad-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-iPad.ipa.sha256
+[release]: https://github.com/EonLucian/giantsRemote/releases/tag/v0.2.0-preview.7
+[windows]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.7/giantsRemote-Windows-x64.exe
+[windows-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.7/giantsRemote-Windows-x64.exe.sha256
+[ipad]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.7/giantsRemote-iPad.ipa
+[ipad-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.7/giantsRemote-iPad.ipa.sha256
 [issues]: https://github.com/EonLucian/giantsRemote/issues

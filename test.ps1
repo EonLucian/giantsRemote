@@ -11,7 +11,7 @@ $tests = Join-Path $PSScriptRoot 'build\test-classes'
 New-Item -ItemType Directory -Force $tests | Out-Null
 $suites = @('CoreTest', 'NetworkBridgeTest', 'PrivacyControllerTest', 'TailnetRtcCandidatesTest', 'NativeVideoCheckTest', 'DesktopVideoProfileTest', 'DesktopVideoSessionTest', 'CaptureModeLifecycleTest', 'TailscaleStatusTest', 'SunshineCredentialsTest', 'SunshineManagedProfileTest', 'SunshineBackendTest', 'SunshineDevicesTest', 'SunshineWindowsJobTest')
 $suites += @('SuperScreenFitAndPortsTest', 'VirtualDisplaySessionTest', 'VirtualDisplayChannelTest', 'VirtualDisplayModeTest', 'VirtualDisplayHeadlessTest',
-    'VirtualDisplayPrivacyTest', 'SunshineUpgradeTest', 'UserAccountTest', 'AccountPeersTest', 'WorkbenchSupervisorTest', 'DeviceUpdatesTest')
+    'VirtualDisplayPrivacyTest', 'SunshineUpgradeTest', 'UserAccountTest', 'AccountPeersTest', 'WorkbenchSupervisorTest', 'DeviceUpdatesTest', 'PublicUpdatesTest')
 $suites += @('TransferStorageTest', 'FileTransfersTest', 'TabletTransferTest', 'TransferClipboardTest')
 $suites += @('BrowserTransferTest', 'ControlPairHistoryTest', 'TailscaleLinkTest','EmbeddedNetworkTest')
 $compileSuites = $suites + @('SunshineTestFixture','FileIdentityFixture') # shared fixture, no main()

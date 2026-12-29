@@ -774,7 +774,7 @@ Rectangle {
                             workbench.updateNotice = ""
                             updateSheet.digest = workbench.updateInfo.digest || ""
                             updateSheet.open()
-                            if (!workbench.updateAvailable && !workbench.updateInfo.busy && !workbench.updateInfo.installed)
+                            if (!workbench.updateInfo.local && !workbench.updateInfo.busy && !workbench.updateInfo.installed)
                                 workbench.checkForUpdate()
                         }
                     }
@@ -1218,7 +1218,7 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: updateSheet.canApply
                 text: (workbench.updateInfo.local ? "将使用本机已验证的更新包。"
-                    : workbench.updateInfo.delta ? "将复用本机文件，只下载变化的部分。" : "将下载完整更新包。")
+                    : workbench.updateInfo.delta ? "自动选择可用来源，优先增量更新。中断后重试可续传。" : "将下载完整更新包。")
                     + "更新完成后由你决定何时重启。"
             }
             RowLayout {

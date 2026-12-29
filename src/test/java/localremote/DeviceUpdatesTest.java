@@ -160,7 +160,7 @@ public final class DeviceUpdatesTest {
             delta(root,pair);
             System.out.println("PASS signed publisher updates, alternate EXE, in-place replacement, consent and restart checks");
         }finally{
-            for(Path path:List.of(entry,cache,receipt,exe,root))Files.deleteIfExists(path);
+            for(Path path:List.of(entry,cache,receipt,exe,root.resolve("downloads"),root))Files.deleteIfExists(path);
         }
     }
 }

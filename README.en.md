@@ -31,7 +31,7 @@
 </tr>
 </table>
 
-[Preview 5 notes][release] · [All releases][releases] · [Report an issue][issues]
+[Preview 7 notes][release] · [All releases][releases] · [Report an issue][issues]
 
 </div>
 
@@ -174,9 +174,9 @@ The streaming clients build on [Moonlight Qt](https://github.com/moonlight-strea
 
 [releases]: https://github.com/EonLucian/giantsRemote/releases
 [pulls]: https://github.com/EonLucian/giantsRemote/compare
-[release]: https://github.com/EonLucian/giantsRemote/releases/tag/v0.2.0-preview.5
-[windows]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-Windows-x64.exe
-[windows-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-Windows-x64.exe.sha256
-[ipad]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-iPad.ipa
-[ipad-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.5/giantsRemote-iPad.ipa.sha256
+[release]: https://github.com/EonLucian/giantsRemote/releases/tag/v0.2.0-preview.7
+[windows]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.7/giantsRemote-Windows-x64.exe
+[windows-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.7/giantsRemote-Windows-x64.exe.sha256
+[ipad]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.7/giantsRemote-iPad.ipa
+[ipad-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.7/giantsRemote-iPad.ipa.sha256
 [issues]: https://github.com/EonLucian/giantsRemote/issues

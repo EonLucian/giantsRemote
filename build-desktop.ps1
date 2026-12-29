@@ -141,7 +141,7 @@ try {
     # Swing/AWT/ImageIO, JNA logging, embedded HTTP, and extended Windows encodings.
     # Keep native commands: WorkerBridge needs runtime\bin\java.exe. jpackage's default
     # runtime generation would remove it, so link a runtime explicitly and pass it in.
-    Invoke-JdkTool $jlink @('--module-path', $jmods, '--add-modules', 'java.desktop,java.logging,jdk.httpserver,jdk.charsets',
+    Invoke-JdkTool $jlink @('--module-path', $jmods, '--add-modules', 'java.desktop,java.logging,jdk.httpserver,jdk.charsets,jdk.crypto.ec',
         '--strip-debug', '--no-header-files', '--no-man-pages', '--compress=2', '--output', $runtime)
     Invoke-JdkTool $jpackage @('--type', 'app-image', '--name', 'giantsRemote', '--dest', $packageOut,
         '--input', $inputDir, '--main-jar', $mainJarName, '--main-class', 'localremote.DesktopLauncher',
