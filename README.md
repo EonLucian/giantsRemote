@@ -1,98 +1,133 @@
 <div align="center">
 
-<img src="packaging/assets/app-icon.png" width="84" height="84" alt="giantsRemote 应用图标" />
+# <img src="docs/remote-desktop.svg" alt="giantsRemote" width="100%" />
 
-# giantsRemote
+**换一块屏幕，接着用你的电脑。**<br />giantsRemote 是一款支持双屏分窗、剪贴板同步和文件传输的远程桌面工具。
 
-**换一块屏幕，接着用你的电脑。**<br />在 iPad 或另一台电脑上远程操作 Windows 桌面
+[首次连接](#首次连接) · [操作速查](#操作速查) · [常见问题](#常见问题) · [文档与扩展](#文档与扩展)
 
-[![预览版 4][release-badge]][release] [![下载 Windows x64 单文件 EXE][windows-badge]][windows] [![下载 iPadOS 15+ 未签名 IPA][ipad-badge]][ipad]
+<table align="center">
+<tr>
+<td width="50%" align="center" valign="top">
 
-[快速开始](#快速开始) · [常用操作](#常用操作) · [文档与扩展](#文档与扩展) · [致谢与许可](#致谢与许可)
+[![下载 Windows x64 单文件 EXE][windows-badge]][windows]
 
-<img src="docs/remote-desktop.svg" alt="远程桌面示意图，Windows 电脑与 iPad 显示同一幅雪山湖景" width="100%" />
+**可控制，也可被控**<br />单文件，双击运行
+
+[EXE][windows] · [SHA-256][windows-sha]
+
+</td>
+<td width="50%" align="center" valign="top">
+
+[![下载 iPadOS 15 及以上版本的未签名 IPA][ipad-badge]][ipad]
+
+**远程观看与控制**<br />安装前需自行签名
+
+[IPA][ipad] · [SHA-256][ipad-sha]
+
+</td>
+</tr>
+</table>
+
+[预览版 4 发布说明][release] · [全部版本][releases] · [反馈问题][issues]
 
 </div>
 
-## 功能亮点
+## 首次连接
 
-- **双屏独立显示**　把显示器标签拖出 Windows 远控窗口，两块远端屏幕就能各占一个窗口，分别移动或全屏。关掉任一窗口，标签会自动合并。
-- **从观看切到控制**　用 iPad 查看电脑上的渲染进度。想改个参数时，轻点悬浮按钮，在控制中心切到「控制」即可。
-- **跨设备传文件**　在 Windows 工作台选中整个文件夹发送，或把文件拖进远控画面。大文件支持暂停和断点续传。
-- **自动调节码率**　网络拥塞时降低码率，网络恢复后逐步调高。也可以在「控制中心 → 画质」手动设置。
+先在要远程访问的电脑上打开 giantsRemote。两台 Windows 电脑之间可以互相控制，使用同一个 EXE 即可，无需另装 JDK。
 
-## 快速开始
+1. **让两台设备互通**　两端登录 [Tailscale](https://tailscale.com/download)，加入同一网络，确认可以互相访问。
+2. **登录 giantsRemote**　在电脑上设置账号和密码，再用同一组信息登录另一台设备。
+3. **选中电脑**　Windows 会自动同步设备。iPad 首次连接时，点「添加设备」，输入电脑的 Tailscale IPv4 地址。核对设备身份，按提示完成配对。
 
-### 下载 [预览版 4][release]
-
-| 平台 | 下载与校验 | 安装 |
-| --- | --- | --- |
-| **Windows x64** | [单文件 EXE][windows] · [SHA-256][windows-sha] | 双击运行，无需安装 JDK。两台电脑用同一个 EXE。 |
-| **iPadOS 15+** | [未签名 IPA][ipad] · [SHA-256][ipad-sha] | 自行签名后安装，用于控制或观看 Windows 电脑。 |
-
-### 第一次连接
-
-1. **准备主机**　在两台设备上登录 [Tailscale](https://tailscale.com/download)，确认能互相访问。在被控的 Windows 电脑上打开 giantsRemote，首次使用时设置账号和密码。
-2. **找到电脑**　在另一台设备上登录同一个 giantsRemote 账号。Windows 会自动同步设备。iPad 首次使用时点「添加设备」，输入电脑的 Tailscale IPv4 地址。
-3. **连接桌面**　选中在线电脑，核对设备并完成配对。点「开始控制」操作电脑，或点「开始观看」只看画面。
+选「**开始观看**」就能查看进度，不会把键鼠操作发给远端。需要操作电脑时，选「**开始控制**」。
 
 > [!TIP]
-> 关闭 Windows 工作台后，giantsRemote 会留在系统托盘，仍可接受连接。升级前请右键单击托盘图标，选择「退出」。
+> 离开电脑前，可以关闭工作台窗口，让 giantsRemote 留在系统托盘。要停止接受连接或升级应用，请右键点击托盘图标，选择「退出」。
+
+## 操作速查
+
+| 想做什么 | Windows 远控窗口 | iPad 控制中心 |
+| --- | --- | --- |
+| 切换观看和控制 | <kbd>F8</kbd> | 点「观看」或「控制」 |
+| 切换显示器 | 点窗口顶部的显示器标签 | 更多 → 切换显示器 |
+| 调整码率 | 控制中心 → 画质 | 画质 → 自动调整码率 |
+| 请求隐私屏 | <kbd>F7</kbd> 开启，<kbd>Shift</kbd> + <kbd>F7</kbd> 关闭 | 安全 → 被控端隐私屏 |
+
+**双屏分窗**　在 Windows 上把显示器标签拖出窗口，两块屏幕就能分别全屏。关闭任一窗口，标签会自动合并。
+
+**触控输入**　在 iPad 上轻点悬浮按钮打开控制中心。控制模式下，三指轻点画面即可显示或收起键盘。
+
+**隐私屏**　请先在被控电脑上授权。发出请求后，在控制中心确认隐私屏已开启。
+
+**传送文件**　两台 Windows 电脑之间可以互发整个文件夹。打开工作台的「文件传输」，或把文件拖到控制模式下的远程桌面。大文件支持暂停和断点续传。[查看操作说明](integration/moonlight-workbench/FILE-TRANSFER.md)
+
+## 常见问题
 
 <details>
-<summary>工作台显示「使用 Tailscale 登录」时，如何连接？</summary>
+<summary><strong>设备在线，为什么工作台里找不到它？</strong></summary>
 
-两端都使用内置网络版时，直接在应用内登录，无需另装 Tailscale 或配置系统 VPN。iPad 需要 iPadOS 17 或更高版本。
+确认对方已启动 giantsRemote，双方使用同一应用账号。Tailscale 显示在线只表示设备已接入网络。打开「添加设备」，填写对方的 Tailscale IPv4 地址，再查看工作台的连接状态。
 
-1. 两端都点「使用 Tailscale 登录」，在浏览器中用同一个 Tailscale 个人账号授权并加入同一网络。此入口不接受原有的 giantsRemote 账号密码。
-2. 如果网络要求审批，请批准两端新注册的设备，并确认访问规则允许互访。列表只显示自己的设备，其他用户的设备、共享设备和带标签的设备会被过滤。
-3. 确认 Windows 工作台显示「本机可被连接」，再从另一端选择电脑并配对。手动添加时，填写对方 **giantsRemote 工作台** 显示的 Tailscale IPv4。
+</details>
+
+<details>
+<summary><strong>看到「使用 Tailscale 登录」按钮时，怎么配对？</strong></summary>
+
+两端都使用内置网络版时，无需另装 Tailscale 或配置系统 VPN。iPad 需要 iPadOS 17 或更高版本。
+
+1. 在两端点「使用 Tailscale 登录」，通过浏览器用同一个 Tailscale 个人账号加入同一网络。此入口不接受原有的 giantsRemote 账号密码。
+2. 如果网络要求审批，请批准新注册的两台设备，并确认访问规则允许互访。列表只显示自己的设备，不包括共享设备和带标签的设备。
+3. 等 Windows 工作台显示「本机可被连接」，再从另一端选择电脑并配对。手动添加时，请填写对方 **giantsRemote 工作台** 显示的 Tailscale IPv4 地址。
 
 授权有效期间，重新打开应用会自动恢复登录。需要常驻时，可开启「登录 Windows 后启动」。
 
 </details>
 
-## 常用操作
-
-| 想做什么 | Windows 远控窗口 | iPad 控制中心 |
-| --- | --- | --- |
-| 切换操作模式 | 按 <kbd>F8</kbd> | 点「控制」或「观看」 |
-| 查看另一块屏幕 | 点显示器标签，或拖出标签单独显示 | 「更多 → 切换显示器」 |
-| 使用隐私屏 | <kbd>F7</kbd> 请求开启，<kbd>Shift</kbd> + <kbd>F7</kbd> 关闭 | 「安全 → 被控端隐私屏」 |
-
-隐私屏需要被控电脑授权。iPad 在控制模式下支持三指轻点画面，显示或收起键盘。
-
 <details>
-<summary>如何在两端复制内容、收发文件？</summary>
+<summary><strong>网络不稳定，怎么让画面更流畅？</strong></summary>
 
-- **剪贴板**　在控制模式下同步文本。两端支持图片和富文本时，也可以直接复制粘贴。iPad 需在「控制中心 → 更多」开启自动同步，切回观看模式后停止同步。
-- **Windows**　打开「文件传输」，在左侧「本机」和右侧「远端」分别选好文件与目标目录，再点「发送到远端」或「取回到本机」。
-- **iPad**　在工作台点「发送文件」，收到的文件可在「文件收件箱」查看。传输期间请保持应用在前台。若要在电脑上浏览收件目录，可将该目录共享给已配对的电脑。
-
-详见[文件传输与跨设备复制](integration/moonlight-workbench/FILE-TRANSFER.md)。
+打开「控制中心 → 画质」，开启「自动调整码率」。网络拥塞时应用会降低码率，恢复后再逐步调高。如果画面仍然卡顿，可以尝试降低分辨率或帧率。支持实时切换的主机会在当前连接中应用设置。
 
 </details>
 
 <details>
-<summary>如何调整清晰度，让桌面适配 iPad 窗口？</summary>
+<summary><strong>为什么可以看画面，却不能打字或粘贴？</strong></summary>
 
-- **画质**　在「控制中心 → 画质」选择分辨率和帧率。支持实时切换的 Windows 主机会在串流中应用设置。
-- **双屏总览**　若控制中心提供此选项，可同时查看主机的两块独立屏幕。两屏共用一路视频和码率。
-- **超级屏**　若工作台提供此选项，完成配对后先结束串流，将 iPad 调到目标方向和窗口大小，再点「超级屏 · 匹配当前窗口」。在 Windows 上确认后重新连接。
+观看模式会停用键鼠输入和剪贴板同步。先切到「控制」，再打开「控制中心 → 更多」检查剪贴板设置。iPad 需要手动开启自动接收。两端都支持时，还可同步图片和富文本。
+
+</details>
+
+<details>
+<summary><strong>怎样取回远端文件，或者在 iPad 上收发文件？</strong></summary>
+
+- **双栏文件传输**　在「本机」和「远端」两栏选好文件和目标目录，点「发送到远端」或「取回到本机」。
+- **iPad 文件收件箱**　工作台提供「发送文件」时，可选择单个文件发送。接收期间请保持应用在前台。若要从电脑浏览收件目录，先将目录共享给已配对的电脑。
+
+查看[双向文件传输](integration/moonlight-ipad/README.md#双向文件传输)与[自定义接收目录](integration/moonlight-workbench/FILE-TRANSFER.md#自定义接收目录)。
+
+</details>
+
+<details>
+<summary><strong>如何在 iPad 上同时查看双屏或匹配窗口大小？</strong></summary>
+
+- 若控制中心提供「双屏总览」，可以同时查看两块独立屏幕。两屏共用一路视频和码率。
+- 若工作台提供「超级屏」，请在配对后结束串流，调好 iPad 方向和窗口大小，点「超级屏 · 匹配当前窗口」。在 Windows 上确认后重新连接。
 
 </details>
 
 ## 文档与扩展
 
-| 方向 | 从这里开始 |
+| 想了解的部分 | 使用说明与源码 |
 | --- | --- |
-| 桌面客户端 | [Windows 工作台](integration/moonlight-workbench/README.md) · [Qt / QML 界面](integration/moonlight-workbench/ui/) |
-| 平板客户端 | [iPad 使用与构建](integration/moonlight-ipad/README.md) · [iPad 客户端集成](integration/moonlight-ipad/) |
-| Windows 主机 | [Sunshine 集成](integration/sunshine-managed/README.md) · [主机构建](integration/sunshine-managed/build-env/README.md) · [主机接口](integration/sunshine-managed/docs/PROTOCOL.md) |
-| 测试与验收 | [测试说明](TESTING.md) · [文件传输双机验收](integration/moonlight-workbench/FILE-TRANSFER.md#双机验收) |
+| Windows 客户端 | [工作台](integration/moonlight-workbench/README.md) · [Qt / QML 界面](integration/moonlight-workbench/ui/) · [文件传输](integration/moonlight-workbench/FILE-TRANSFER.md) |
+| iPad 客户端 | [使用说明](integration/moonlight-ipad/README.md) · [构建 IPA](integration/moonlight-ipad/README.md#构建) · [客户端集成](integration/moonlight-ipad/) |
+| 主机端 | [Sunshine 集成](integration/sunshine-managed/README.md) · [构建环境](integration/sunshine-managed/build-env/README.md) · [主机接口](integration/sunshine-managed/docs/PROTOCOL.md) |
+| 测试 | [测试说明](TESTING.md) · [双机验收](integration/moonlight-workbench/FILE-TRANSFER.md#双机验收) |
 
 <details>
-<summary>从源码构建 Windows 应用并运行测试</summary>
+<summary><strong>在 Windows 上构建并测试</strong></summary>
 
 准备 JDK 17、MSVC、Qt、项目指定的 Moonlight Qt 源码及依赖，并按[主机构建说明](integration/sunshine-managed/build-env/README.md)准备 Sunshine。测试还需要 Node.js 和 Python。在仓库根目录运行以下命令。
 
@@ -102,27 +137,35 @@
 python .\tests\http_smoke.py
 ```
 
-构建产物为 `dist\giantsRemote-Windows-x64.exe`。iPad 构建请参阅 [macOS 与 Xcode 环境要求](integration/moonlight-ipad/README.md#构建)。
+构建产物为 `dist\giantsRemote-Windows-x64.exe`。
 
 </details>
 
-项目已完成本机回环串流与模拟网络测试，双机长时间运行和 iPad 真机体验仍待验证。欢迎[提交反馈][issues]，请附上两端的系统版本、应用版本和复现步骤。
+### 参与贡献
+
+项目已完成本机回环串流和模拟网络测试，仍需验证双机长时间运行和 iPad 真机体验。
+
+- [反馈问题][issues]时，请附上两端的系统和应用版本、复现步骤、预期结果与实际表现。截图请遮住账号和设备地址。
+- [提交 Pull Request][pulls] 时，请说明改动解决了什么问题，以及在哪些设备上做过验证。也欢迎补充使用示例和文档。
 
 ## 致谢与许可
 
-感谢以下开源项目及其贡献者。
+感谢 [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt)、[Moonlight iOS](https://github.com/moonlight-stream/moonlight-ios) 和 [Moonlight Common C](https://github.com/moonlight-stream/moonlight-common-c) 提供串流客户端基础，感谢 [Sunshine](https://github.com/SunshineStream/Sunshine) 提供桌面采集与编码能力。设备通过 [Tailscale](https://github.com/tailscale/tailscale) 互联，工作台使用 [Lucide](https://github.com/lucide-icons/lucide) 图标。
 
-- **串流客户端**　Windows 和 iPad 客户端分别基于 [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt) 和 [Moonlight iOS](https://github.com/moonlight-stream/moonlight-ios)，共用 [Moonlight Common C](https://github.com/moonlight-stream/moonlight-common-c) 串流库。详见[上游版本与许可记录](integration/upstream/upstream-lock.json)。
-- **桌面采集与编码**　Windows 主机集成了 [Sunshine](https://github.com/SunshineStream/Sunshine)，保留其[许可](integration/sunshine-managed/docs/UPSTREAM-LICENSE)和[版权声明](integration/sunshine-managed/docs/UPSTREAM-NOTICE)。
-- **设备互联**　[Tailscale](https://github.com/tailscale/tailscale) 让不同网络中的设备互相访问。详见[网络组件声明](THIRD-PARTY-NOTICES.md)。
-- **界面图标**　Windows 工作台使用 [Lucide](https://github.com/lucide-icons/lucide) 图标，详见[图标许可](integration/moonlight-workbench/ui/icons/LICENSE)。
+<details>
+<summary>查看第三方许可与版权声明</summary>
 
-第三方组件各自遵循其许可。原生视频测试所用的依赖另列于[原生视频组件声明](NATIVE-VIDEO-NOTICES.md)。
+- [上游版本与许可记录](integration/upstream/upstream-lock.json)
+- [Sunshine 许可](integration/sunshine-managed/docs/UPSTREAM-LICENSE) · [版权声明](integration/sunshine-managed/docs/UPSTREAM-NOTICE)
+- [网络组件声明](THIRD-PARTY-NOTICES.md) · [原生视频组件声明](NATIVE-VIDEO-NOTICES.md) · [图标许可](integration/moonlight-workbench/ui/icons/LICENSE)
 
-[release-badge]: https://img.shields.io/badge/Preview-4-6554c0?style=flat-square
-[windows-badge]: https://img.shields.io/badge/Windows_x64-EXE-0969da?style=flat-square
-[ipad-badge]: https://img.shields.io/badge/iPadOS_15%2B-IPA-00897b?style=flat-square
+</details>
 
+[windows-badge]: https://img.shields.io/badge/Windows_x64-%E4%B8%8B%E8%BD%BD_EXE-0969da?style=for-the-badge&labelColor=102d5b
+[ipad-badge]: https://img.shields.io/badge/iPadOS_15%2B-%E4%B8%8B%E8%BD%BD_IPA-008b87?style=for-the-badge&labelColor=103c4b
+
+[releases]: https://github.com/EonLucian/giantsRemote/releases
+[pulls]: https://github.com/EonLucian/giantsRemote/compare
 [release]: https://github.com/EonLucian/giantsRemote/releases/tag/v0.2.0-preview.4
 [windows]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-Windows-x64.exe
 [windows-sha]: https://github.com/EonLucian/giantsRemote/releases/download/v0.2.0-preview.4/giantsRemote-Windows-x64.exe.sha256
